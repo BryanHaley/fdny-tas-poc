@@ -1,0 +1,45 @@
+# --- Ghidra project ---
+# Keep fdny.gpr and fdny.rep (the analysis DB with our renames and comments).
+# Ignore lock files, open-program temp files and backup/journal files.
+ghidra/*.lock
+ghidra/*.lock~
+ghidra/**/tmp*.ps
+ghidra/**/~journal.bak
+ghidra/**/~index.bak
+# pyghidra-mcp side data: search index, GZF exports and symbol cache, all regenerable
+ghidra/*-pyghidra-mcp/
+*.log
+
+# --- Build output (CMake / Visual Studio / Rust) ---
+build/
+build-*/
+out/
+target/
+.vs/
+*.user
+*.suo
+*.aps
+CMakeUserPresets.json
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.pch
+*.ipch
+*.tlog
+*.lastbuildstate
+
+# --- Runtime output from the DLL ---
+fdnytas.ini.bak
+tas/*.log
+
+# --- Editors / OS / Python ---
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+Thumbs.db
+desktop.ini
+.DS_Store
