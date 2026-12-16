@@ -825,8 +825,12 @@ void InstallHooks()
 		s_pendingMode = !strcmp(mode, "play") ? Mode::PLAYBACK : !strcmp(mode, "record") ? Mode::RECORDING : Mode::NONE;
 		s_pendingFile = file;
 		Log("Pending session: %s %s", mode, file);
-		if (s_pendingMode != Mode::NONE && g_cfg.zeroHeap)
+		// Recordings always run on the zeroed heap, so they play back the same;
+		// ZeroHeap=0 only affects playback (for desync experiments).
+		if (s_pendingMode == Mode::RECORDING || (s_pendingMode == Mode::PLAYBACK && g_cfg.zeroHeap))
 			ZeroHeap();
+		else if (s_pendingMode == Mode::PLAYBACK)
+			Log("Warning: ZeroHeap=0: this playback may not match recordings (uninitialised game memory)");
 		std::string loadName;
 		if (s_pendingMode != Mode::NONE && !profiles::Prepare(s_pendingMode, s_pendingFile, loadName)) {
 			Log("Profile set '%s' not found in tas\\profiles\\: session cancelled", loadName.c_str());

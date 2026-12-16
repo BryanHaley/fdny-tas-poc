@@ -37,6 +37,9 @@ The hltas parser silently drops other properties. Put extra information in `//` 
 | `menu` | Boot with fresh profiles. The script's first frame is the warning screen; the script drives the menus itself with `mouse`/`click`. |
 | `newgame <easy\|normal\|hard> [profile]` | Boot with fresh profiles, then the tool clicks through the warning screen, main menu ("game"), the career screen (sets the difficulty of firefighter `profile`, 1–6, default 1, and picks it) and the briefing ("GO!"). It then waits until the player exists, and the script's first framebulk runs on the first frame in the level. This menu sequence takes a fixed number of frames, so it is deterministic too. |
 | `load <name>` | Boot with the profiles copied from `tas\profiles\<name>\*.rb` (copy them from `Saves\` to keep a career state). Then as `menu`. |
+| `map <name> [easy\|normal\|hard]` | As `newgame` into Training, then the game's `loadmap <name>`; the first framebulk runs on the first frame in `<name>`. A practice start: the game's `loadmap` keeps Training's level info, so the mission timer is not the level's (Bank showed ~45,000 s). `loadmap` from the menus crashes the game, so there is no shorter route. Map names are the `.bsp` names: `training`, `mbase`, `bar_r`, `gas_r`, `bank`, `boat_a`, `boat_b`, `subway_a`, `subway_b`, `oil_rig_a` … `oil_rig_d`. |
+
+**Determinism.** Every session (playback and recording) runs on a virtual clock from the first engine frame, with seeded RNGs, and with every new heap block zeroed: the game reads some fields it never initialises (which fires spread depends on one), so leftover memory would otherwise change the run. Playback in fast-forward gives the same result as real time. Keep the game's video mode the same between recording and playback (rendering consumes game randomness).
 
 FDNY's saves are career profiles (`Saves\player%i.rb`), not mid-level saves, and the game rewrites them while playing. During a session the tool redirects `Saves\` to `tas\_session_saves\`, which is emptied (or filled from `tas\profiles\<name>\`) at boot. The real profiles are never touched by a TAS run.
 
@@ -81,7 +84,7 @@ These letters are game controls, not keys. The tool answers the game's control q
 
 **Fields 5 and 6: yaw and pitch.** Absolute view angles in degrees, in FDNY's convention:
 - **yaw** is the player's `+0x3434` angle. Yaw 90 faces +X; yaw −90 (or 270) faces −X. Position is `(x, y, z)` with **y up**.
-- **pitch** is `+0x3430`; positive looks **up**. The game clamps it to ±45.
+- **pitch** is `+0x3430`; positive looks **up**. It is wrapped to ±360 like yaw (a recording reached −70).
 
 The tool turns the view through the game's `STEER_YAW`/`STEER_PITCH` axes, by the difference between the target and the current angle, so the game applies it the same way it applies the mouse. `-` leaves the angle as it is, and real mouse look is blocked during playback.
 
@@ -104,6 +107,9 @@ The tool turns the view through the game's `STEER_YAW`/`STEER_PITCH` axes, by th
 | `mdown <button>` / `mup <button>` | event | Holds the mouse button from this frame until `mup`. |
 | `wheel <notches>` | event | `MOUSE_WHEEL` axis of notches × 120 this frame. |
 | `pause` | event | Pauses playback on this frame (frame-advance mode), like the `bxt_tas_` pause markers. |
+| `rescuebot 0\|1` | event | Speedrun category: 0 turns the RescueBot off (it never claims victims, no radio chatter), 1 restores it. In the first framebulk it applies at session start, before the first level. |
+| `spawns <map> <s,s,...>` | event | Speedrun category: pins each victim's spawn spot on `<map>`, in spawn order (0 = the editor origin, 1..N = alternate spots, `x` = leave it to the RNG); `spawns <map> off` clears it. Same timing as `rescuebot`. Ported from FDNYDeterministic. |
+| any game console verb | event | `loadmap`, `difficulty`, `set`, `tell`, `print`, `runrescuebot`, … (the game's ScriptEngine verbs) run in the game's script engine, as hltas field-8 console commands do. One game line runs per frame, in order. |
 
 Window messages from `key`, `kdown`, `kup` and `char` are delivered to the game's window procedure at the start of the frame. Mouse input goes through the controls, because that is how the game's menus read it.
 
@@ -122,7 +128,7 @@ Property lines inside the frames section, as in hltas.
 
 ## Recording
 
-F11 restarts the game and records from boot (`load_command` from the ini's `RecordLoad`, default `menu`) at the fixed `RecordFrametime`. Each frame the recorder writes down what the game asked and what it was told:
+F11 restarts the game and records from boot, on the same zeroed heap as playback, (`load_command` from the ini's `RecordLoad`, default `menu`) at the fixed `RecordFrametime`. Each frame the recorder writes down what the game asked and what it was told:
 
 - the controls held (as letters where one exists, otherwise `hold`);
 - control presses (`press`, or `tool` for tool selection) and presses the game did not see (`nopress`);
@@ -130,7 +136,7 @@ F11 restarts the game and records from boot (`load_command` from the ini's `Reco
 - other axes the game read (`axis`), including the menu cursor;
 - keyboard and mouse window messages (`key`/`kdown`/`kup`/`char`, `mouse`, `mdown`/`mup`, `wheel`).
 
-Frames with identical fields and no commands are merged into one framebulk. F11 again stops and saves with `HLTAS::Input::Save` to `RecordFile` (default `tas\recording.fdnytas`). The header holds `version`, `seed`, `load_command`, `demo`, and comment lines with the date, both SHA-1s and the rerecord count.
+Frames with identical fields and no commands are merged into one framebulk. F11 again stops and saves with `HLTAS::Input::Save` to `RecordFile` (default `tas\recording.fdnytas`). The header holds `version`, `seed`, `load_command`, `demo`, and comment lines with the date, both SHA-1s and the rerecord count. The first framebulk carries the ini's `[speedrun]` settings (`RescueBot=0`, `Spawns_<map>=…`) as `rescuebot`/`spawns` commands.
 
 ## Example
 
@@ -151,13 +157,15 @@ frames
 ## Deviations from hltas
 
 1. **Autofuncs** (field 1), movement `u`/`d` and actions `2`/`r` have no FDNY meaning and are ignored with a warning.
-2. **Field 8** holds tool commands (table above), not console commands, and only state commands (`hold`, `axis`) repeat on every frame of a bulk; event commands run on its first frame. In hltas, every command runs on every frame of the bulk.
-3. **`load_command`** holds a start mode (`menu`, `newgame`, `load`), not console commands, and every session starts from a fresh boot.
+2. **Field 8** holds tool commands (table above) as well as the game's console verbs, and only state commands (`hold`, `axis`) repeat on every frame of a bulk; event commands run on its first frame. In hltas, every command runs on every frame of the bulk.
+3. **`load_command`** holds a start mode (`menu`, `newgame`, `load`, `map`), not console commands, and every session starts from a fresh boot.
 4. **`load <name>`** loads a set of career profiles from `tas\profiles\<name>\`, not a save game.
 5. **`save` frames** are not supported, because FDNY has no mid-level saves.
 6. **`reset`** relaunches the game process and rebuilds the start state.
 7. **`demo`** names the state-hash log, because FDNY has no demos.
 8. **`seed`** seeds FDNY's Mersenne Twister and Genesis.dll's `rand()`, not HL's shared and non-shared RNG. A `seed` frame takes effect immediately.
-9. **Yaw/pitch** are FDNY's angles (yaw 90 = +X, pitch positive up, ±45 clamp), applied through the game's steer axes.
+9. **Yaw/pitch** are FDNY's angles (yaw 90 = +X, pitch positive up), applied through the game's steer axes.
 10. **Frametime** is clamped by the game to about 0.017–0.1 s.
-11. The file extension is `.fdnytas`. The syntax is otherwise unchanged hltas.
+11. **Category settings** (`rescuebot`, `spawns`) are field-8 commands; in the first framebulk they take effect at session start.
+12. Sessions **zero new heap memory**, which the unmodified game does not do; it fixes values the game leaves uninitialised (see RE_NOTES.md).
+13. The file extension is `.fdnytas`. The syntax is otherwise unchanged hltas.

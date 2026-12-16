@@ -184,7 +184,7 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 - Player `+0x140` is a sub-object with vtable `0x4e1c40`. Its update is at `0x452570` (not defined as a function in Ghidra yet; it starts with an SEH prologue). It handles look and movement:
   - **yaw** = `float @ player+0x3434` (sub-object `+0x32f4`), with `+= GetAxis("STEER_YAW")` ✅
   - **pitch** = `float @ player+0x3430` (sub-object `+0x32f0`), with `+= GetAxis("STEER_PITCH")` ✅
-  - Both are wrapped into `[-360, 360]` (constants at `0x4e1c20`/`0x4e1c24`), in **degrees**. ✅ At runtime: yaw 90 faces +X and −90 faces −X; pitch positive looks up, clamped to ±45. Yaw grows to the left.
+  - Both are wrapped into `[-360, 360]` (constants at `0x4e1c20`/`0x4e1c24`), in **degrees**. ✅ At runtime: yaw 90 faces +X and −90 faces −X; pitch positive looks up (a recording reached −70, so it is not clamped to ±45). Yaw grows to the left.
   - `+0x18c` (sub-object `+0x4c`) is the player state (3 means a ladder/special state is set by `0x4e0af0` control; 6 is another).
 - ✅ **Position:** `vec3 @ player+0x4c`, y up (a jump raises `+0x50`). Also (FDNYCore): velocity `+0xfc` (units/s), mins/maxs `+0x78`/`+0x84`, on-ground `+0x12c`, state `+0x18c`, safe/checkpoint `+0x3400`, mission time left `+0x343c`, O₂ `+0x3450`, burn `+0x3538`, tool slot `+0x357c`, hint UI `+0x5f4`.
 - The player pointer at `game+0x30` is **not NULL in the menus** (it holds small values like `0x2F`), so check the vtable (`0x4e1c48`) before using it.

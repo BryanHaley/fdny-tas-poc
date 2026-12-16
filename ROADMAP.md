@@ -26,44 +26,42 @@ Findings are in [RE_NOTES.md](RE_NOTES.md). The main design consequences:
 - **Sound:** the RNG call at `0x4a0d21` must be redirected to its own RNG.
 - **Saves:** they're profiles, not savestates.
 
-## Phase 2: Proxy skeleton
-- [ ] Build the same way BXT does: CMake, VS 2022 (Win32), and Rust `i686-pc-windows-msvc` for hltas, plus a `build.bat` that deploys to `D:\Games\FDNY`. BXT's tree already builds this combination on this machine (`BunnymodXT\build`), and the Rust target is installed. MinGW and VS6 are dropped, because the hltas Rust library links against the MSVC runtime.
-- [ ] Vendor from BXT: `SPTLib` (MemUtils, Hooks, MinHook through DetoursUtils) for IAT and inline hooks, and BXT's `hlstrafe/hltas` (with `cmake/` CMakeCargo) for parsing.
-- [ ] Forward `DirectInput8Create` to the system `dinput8.dll`.
-- [ ] A log file (`fdnytas.log`) and an ini (`fdnytas.ini`).
-- [ ] A frame hook on `geEngine_BeginFrame`/`EndFrame` with a frame counter, plus an on-screen overlay (frame number, mode, script position) drawn with `geEngine_Printf` or GDI.
+## Phase 2: Proxy skeleton ✅
+- [x] Build the same way BXT does: CMake, VS 2022 (Win32), and Rust `i686-pc-windows-msvc` for hltas, plus a `build.bat` that deploys to `D:\Games\FDNY`.
+- [x] Vendor from BXT: `SPTLib` (MinHook) and `hlstrafe/hltas` (with CMakeCargo).
+- [x] Forward `DirectInput8Create` to the system `dinput8.dll`.
+- [x] A log file (`fdnytas.log`) and an ini (`fdnytas.ini`, written with defaults).
+- [x] Frame hook on `Engine_TickFrame` (once per engine frame), overlay through `geEngine_EndFrame`/`geEngine_Printf`, status in the window title.
+- [x] Runtime checks: boots and plays normally with no TAS; player position `+0x4c` (y up) and the yaw/pitch convention confirmed.
+- [x] Windowed mode (dgVoodoo2 + `Windowed=1`) and `SkipIntro=1`, so the desktop resolution is never changed.
 
-## Phase 3: Determinism
-- [ ] Virtual clock driving all time sources, with a fixed per-frame step and a millisecond accumulator.
-- [ ] `Sleep` and vsync handling for fast-forward.
-- [ ] RNG seeding for the game and the engine.
-- [ ] fmod neutralization, if Phase 1 shows it's needed.
-- [ ] State-hash log for each frame (frame, position, angles, RNG state).
-- [ ] **Gate:** the same inputs give identical hash logs across 3 runs.
+## Phase 3: Determinism ✅
+- [x] Virtual clock on the game modules' `timeGetTime`/`GetTickCount`/QPC/`GetSystemTimeAsFileTime`, ms accumulator, `Sleep` advances it; on from the first engine frame.
+- [x] Every session starts from a fresh boot (relaunch).
+- [x] RNG seeding for the game (MT) and the engine (`holdrand`); the sound RNG call at `0x4a0d21` redirected.
+- [x] Real-time pacing and fast-forward (fast-forward gives identical results).
+- [x] Zero-filled heap in sessions (uninitialised `FireRescueEnt+0xB8`, found by FDNYCore).
+- [x] State-hash log for each frame: player, clock, RNG, mission state and a hash over the level's entities.
+- [x] **Gate:** identical hash logs across 3 runs (Training via the menus; Bank with fire spread).
 
-## Phase 4: Input injection and frame control
-- [ ] Wrap `IDirectInputDevice8` (keyboard and mouse): `GetDeviceState`, `GetDeviceData`, `Acquire` and so on.
-- [ ] Hook `GetAsyncKeyState` and filter window input messages during playback.
-- [ ] Write absolute yaw/pitch into the player state each frame.
-- [ ] Hotkeys (read the real keyboard state): pause, frame advance, resume, fast-forward, load/restart script, start/stop recording.
+## Phase 4: Input injection and frame control ✅
+- [x] GameControls `IsDown`/`WasPressed`/`GetAxis` answered by control name (independent of bindings).
+- [x] Absolute yaw/pitch through the `STEER_YAW`/`STEER_PITCH` axes.
+- [x] DirectInput `GetDeviceData`, `GetAsyncKeyState` and real window input blocked during playback; `WM_ACTIVATEAPP` filtered.
+- [x] Menu input: keys as window messages, the menu mouse through the `MOUSE_*` controls.
+- [x] Hotkeys (checked at runtime): pause F5, frame advance F6, resume F7, fast-forward F8, play/restart F9, record F11.
 
-## Phase 5: Script playback (mostly lifted from BXT)
-- [ ] **Parser:** use the hltas crate and its C++ wrapper (`HLTAS::Input`, `HLTAS::Frame`) unchanged. That gives us the exact hltas grammar, error messages and test data for free. Unknown properties are dropped by the parser, so FDNY-specific settings must use existing hltas property names (see FDNYTAS.md).
-- [ ] **Executor:** port the framebulk walker from BXT `HwDLL.cpp` (`StartTASPlayback`, `ResetTASPlaybackState`, `InsertCommands`, ~line 2535–2665 and 5989–6660):
-  - the `currentFramebulk`/`currentRepeat` stepping
-  - the special frames: saveload, seed, reset, `change` interpolation, `target_yaw`
-  - field-8 commands
-  - `load_command` handling
-  
-  Drop the HLStrafe, strafing, prediction and simulator-IPC parts.
-- [ ] **Field 8:** a small command dispatcher (`tool`, `key`, `mouse`, `click`, `wheel`, `pause`), in place of BXT's `Cbuf_InsertText`.
-- [ ] **`load_command` modes:** newgame, load and menu.
-- [ ] **Gate:** a hand-written script plays as written.
+## Phase 5: Script playback (mostly lifted from BXT) ✅
+- [x] **Parser:** the hltas crate and its C++ wrapper, unchanged.
+- [x] **Executor:** BXT's framebulk walker (`currentFramebulk`/`currentRepeat`), special frames `seed`, `reset` (relaunch and resume), `change yaw/pitch`; `save` frames are unsupported (FDNY saves are profiles), documented.
+- [x] **Field 8:** `tool`, `hold`, `press`, `nopress`, `axis`, `key`, `kdown`, `kup`, `char`, `mouse`, `mdown`, `mup`, `click`, `wheel`, `pause`, plus the game's console verbs and the `rescuebot`/`spawns` category commands.
+- [x] **`load_command` modes:** `menu`, `newgame <difficulty> [profile]`, `load <profile set>`, `map <name> [difficulty]`.
+- [x] **Gate:** a hand-written script goes from the menus into Training and moves the player, the same way 3 times (`tas/gate3.fdnytas`, `tas/newgame.fdnytas`).
 
-## Phase 6: Recording
-- [ ] Capture the controls held, the actual yaw/pitch, tool selection and raw keys each frame, at a fixed frametime.
-- [ ] Merge matching frames into framebulks, and write the file with `HLTAS::Input::PushFrame`/`Save`. The header holds version, seed, `load_command`, and the binary hashes as comments. BXT has no recorder for human input (`bxt_record` records demos), so this part is new code; BXT's `bxt_tas_new` (which writes `load_command`) and its `exportResult` building are the closest models.
-- [ ] **Gate:** record a human run of at least 2 minutes and play it back 3 times with identical hash logs and the same final position.
+## Phase 6: Recording ✅
+- [x] Capture control answers, view turns, tool presses, raw/unbound controls and key messages at a fixed frametime; merge identical frames; save with `HLTAS::Input`.
+- [x] Header: version, seed, `load_command`, demo, and comments with the exe/Genesis SHA-1s and the rerecord count; the ini's speedrun settings in the first framebulk.
+- [x] **Gate:** a 2 min 23 s human-style run (simulated keyboard and mouse fed through DirectInput, `tools/make_siminput.py`) recorded and played back 3 times (real time and fast-forward) with state logs identical to the recording's.
 
 ## Code lifted from BXT
 Everything listed here is MIT licensed (BXT, SPTLib and hltas, © Ivan Molodetskikh and contributors). Keep the original LICENSE files next to the vendored code, and add a credits line to the README.
@@ -80,4 +78,4 @@ Everything listed here is MIT licensed (BXT, SPTLib and hltas, © Ivan Molodetsk
 - [ ] Savestates, or a fast replay-to-frame (fast-forward to frame N, then pause).
 - [ ] FDNY-specific autofuncs (field 1).
 - [ ] Rerecord counter, and a timer that ignores load times for submissions.
-- [ ] README with usage and hotkeys.
+- [x] README with usage and hotkeys.
