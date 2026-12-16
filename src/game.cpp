@@ -1,6 +1,7 @@
 // Game hooks: frame boundary, window messages, GameControls, DirectInput, sound RNG,
 // overlay, hotkeys and session control.
 #include "fdnytas.hpp"
+#include <deque>
 #include <MinHook.h>
 #include <cmath>
 #include <cstdio>
@@ -383,6 +384,62 @@ void InstallLateHooks()
 	}
 }
 
+// ---- Zero-filled heap (TAS sessions) ----
+// Some game objects read fields their constructors never set; FireRescueEnt+0xB8
+// decides which fires take heat and spread (found by FDNYCore's demo research,
+// docs/evidence/demos in RichardFranksComputer/fdny-tas). Leftover heap bytes
+// differ between runs, so sessions zero every new block: the heap API, and the
+// exe's own CRT malloc, whose small-block heap reuses freed memory.
+using RtlAllocateHeap_t = void*(NTAPI*)(void* heap, ULONG flags, SIZE_T size);
+using RtlReAllocateHeap_t = void*(NTAPI*)(void* heap, ULONG flags, void* ptr, SIZE_T size);
+using malloc_t = void*(__cdecl*)(size_t);
+RtlAllocateHeap_t o_RtlAllocateHeap;
+RtlReAllocateHeap_t o_RtlReAllocateHeap;
+malloc_t o_GameMalloc;
+
+void* NTAPI h_RtlAllocateHeap(void* heap, ULONG flags, SIZE_T size)
+{
+	return o_RtlAllocateHeap(heap, flags | HEAP_ZERO_MEMORY, size);
+}
+
+void* NTAPI h_RtlReAllocateHeap(void* heap, ULONG flags, void* ptr, SIZE_T size)
+{
+	return o_RtlReAllocateHeap(heap, flags | HEAP_ZERO_MEMORY, ptr, size);
+}
+
+void* __cdecl h_GameMalloc(size_t size)
+{
+	void* p = o_GameMalloc(size);
+	if (p)
+		memset(p, 0, size);
+	return p;
+}
+
+void ZeroHeap()
+{
+	auto ntdll = GetModuleHandleA("ntdll.dll");
+	auto a = reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlAllocateHeap"));
+	auto r = reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlReAllocateHeap"));
+	bool ok = MH_CreateHook(a, (void*)h_RtlAllocateHeap, (void**)&o_RtlAllocateHeap) == MH_OK && MH_EnableHook(a) == MH_OK;
+	ok = MH_CreateHook(r, (void*)h_RtlReAllocateHeap, (void**)&o_RtlReAllocateHeap) == MH_OK && MH_EnableHook(r) == MH_OK && ok;
+	ok = MH_CreateHook((void*)addr::CRT_malloc, (void*)h_GameMalloc, (void**)&o_GameMalloc) == MH_OK
+		&& MH_EnableHook((void*)addr::CRT_malloc) == MH_OK && ok;
+	Log("Zero-filled heap for this session: %s", ok ? "on" : "FAILED");
+}
+
+// ---- Game script engine (console verbs) ----
+std::deque<std::string> s_gameLines;
+
+void ExecGameLineNow(const std::string& line)
+{
+	using FromCStr_t = void(__thiscall*)(uint32_t* slot, const char*);
+	using ExecLine_t = void(__thiscall*)(void* engine, uint32_t str);
+	uint32_t str = 0;
+	reinterpret_cast<FromCStr_t>(addr::String_FromCStr)(&str, line.c_str());
+	reinterpret_cast<ExecLine_t>(addr::ScriptEngine_ExecLine)(reinterpret_cast<void*>(addr::ScriptEngine), str); // consumes str
+	Log("frame %u: game line '%s'", s_frame, line.c_str());
+}
+
 // ---- hooks ----
 void __fastcall h_TickFrame(void* self, void* edx)
 {
@@ -446,6 +503,11 @@ void __fastcall h_TickFrame(void* self, void* edx)
 	vclock::Advance(s_frametime);
 	if (s_mode == Mode::PLAYBACK)
 		InjectMessages();
+	if (!s_gameLines.empty()) {
+		// The script engine holds one pending line, so one per frame.
+		ExecGameLineNow(s_gameLines.front());
+		s_gameLines.pop_front();
+	}
 
 	o_TickFrame(self, edx);
 
@@ -762,6 +824,8 @@ void InstallHooks()
 		s_pendingMode = !strcmp(mode, "play") ? Mode::PLAYBACK : !strcmp(mode, "record") ? Mode::RECORDING : Mode::NONE;
 		s_pendingFile = file;
 		Log("Pending session: %s %s", mode, file);
+		if (s_pendingMode != Mode::NONE && g_cfg.zeroHeap)
+			ZeroHeap();
 		std::string loadName;
 		if (s_pendingMode != Mode::NONE && !profiles::Prepare(s_pendingMode, s_pendingFile, loadName)) {
 			Log("Profile set '%s' not found in tas\\profiles\\: session cancelled", loadName.c_str());
@@ -802,6 +866,17 @@ void* Player()
 	if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
 		return nullptr;
 	return *reinterpret_cast<uint32_t*>(p) == addr::Player_vtable ? p : nullptr;
+}
+
+int GameState()
+{
+	auto session = *reinterpret_cast<uint8_t**>(addr::pSession);
+	return session ? *reinterpret_cast<int*>(session + 0x6f0) : -1;
+}
+
+void ExecGameLine(const std::string& line)
+{
+	s_gameLines.push_back(line);
 }
 
 bool UICursor(int& x, int& y)

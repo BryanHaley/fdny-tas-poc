@@ -33,6 +33,12 @@ namespace addr {
 
 	constexpr uintptr_t MoviesDisabled = 0x5030c4; // byte: PlayMovie 0x485650 returns at once
 	constexpr uintptr_t pUI = 0x502b18;          // menu/UI object: +0x288/+0x28c cursor x/y, +0x290/+0x294 previous
+	constexpr uintptr_t pSession = 0x502aac;     // GameSession*: +0x64 entity list head, +0x6f0 game state (FDNYCore)
+	constexpr uintptr_t ScriptEngine = 0x502fb0;  // static ScriptEngine (FDNYCore console.cpp)
+	constexpr uintptr_t ScriptEngine_ExecLine = 0x470f10; // thiscall(engine, String by value), RET 4
+	constexpr uintptr_t String_FromCStr = 0x402790;       // thiscall(String* slot, const char*), RET 4
+	constexpr uintptr_t CRT_malloc = 0x4b7dd1;            // called by operator new 0x4a5a84
+	constexpr uintptr_t Player_Vel = 0xfc, Player_TimeLeft = 0x343c, Player_Rescued = 0x352c;
 	constexpr uintptr_t pGame        = 0x503a78; // TGame*; +0x30 = current player
 	constexpr uintptr_t GameClock    = 0x502ab8;
 	constexpr uintptr_t ClockElapsed = 0x502afc; // int ms
@@ -67,6 +73,7 @@ struct Config {
 	bool stateLog = true;
 	bool titleStatus = true;
 	std::string recordLoad = "menu"; // load_command for recordings: menu, or load <profile set>
+	bool zeroHeap = true;   // sessions zero new heap blocks (uninitialised game fields)
 	bool skipIntro = true;
 	bool windowed = false;        // turn the game's full-desktop popup into a normal window (with dgVoodoo windowed)
 	int vkPause = VK_F5, vkAdvance = VK_F6, vkResume = VK_F7, vkFastForward = VK_F8;
@@ -110,7 +117,9 @@ namespace game {
 	void InstallHooks();
 	void OnDirectInputCreated(void* di);
 	void* Player();
-	bool UICursor(int& x, int& y);           // previous-frame menu cursor (false if no UI)                          // nullptr in menus
+	bool UICursor(int& x, int& y);
+	int GameState();                         // GameSession+0x6f0: 1 in level, 2/3 loading, 0 menu; -1 no session
+	void ExecGameLine(const std::string& line); // queue a line for the game's script engine (console verbs); one runs per frame           // previous-frame menu cursor (false if no UI)                          // nullptr in menus
 	HWND Window();
 	uint32_t FrameCount();
 	Mode CurrentMode();

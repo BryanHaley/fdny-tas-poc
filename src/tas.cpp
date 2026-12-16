@@ -39,6 +39,8 @@ static unsigned menuRepeat;
 static bool waitForPlayer;
 static unsigned waitedFrames;
 static int newgameDifficulty = -1, newgameProfile = 0;
+static std::string mapName;      // load_command map: loadmap this after the newgame start
+static int mapPhase;             // 0 none, 1 send loadmap, 2 wait for the old level to go, 3 wait for the new player
 
 static double NormalizeDeg(double a)
 {
@@ -62,6 +64,8 @@ static void ResetTASPlaybackState()
 	waitForPlayer = false;
 	newgameDifficulty = -1;
 	newgameProfile = 0;
+	mapName.clear();
+	mapPhase = 0;
 	sharedSeed = 0;
 	nonSharedSeed = 0;
 	pauseRequested = false;
@@ -88,6 +92,22 @@ static LPARAM KeyLParam(int vk, bool up)
 	if (up)
 		lp |= 0xC0000000;
 	return lp;
+}
+
+// ScriptEngine verbs, which is what the game's console runs (list from
+// RichardFranksComputer/fdny_info docs/console_commands).
+static bool IsGameVerb(const std::string& op)
+{
+	static const char* verbs[] = {"action", "ambientsnd", "debugvictims", "dec", "difficulty", "exec",
+		"execsetsonly", "fogdisable", "fogenable", "help", "hint", "if", "if>", "if>=", "if<", "if<=",
+		"ifclear", "iffacing", "ifnot", "ifnotclear", "ifnotfacing", "ignore", "inc", "listmaps",
+		"listvars", "loadhosemap", "loadmap", "loopsnd", "loopsndat", "loopsndatloc", "once", "playsnd",
+		"playsndat", "print", "quake", "quit", "runrescuebot", "sendmsg", "set", "setlighttable",
+		"stopsnd", "tell", "testambientsnd", "testloopsnd"};
+	for (auto v : verbs)
+		if (op == v)
+			return true;
+	return false;
 }
 
 static const char* ButtonControl(const std::string& b)
@@ -165,6 +185,10 @@ static std::string RunCommands(const std::string& commands, FrameInput* out, boo
 			if (ev) ev->axes["MOUSE_WHEEL"] = static_cast<float>(n * WHEEL_DELTA);
 		} else if (op == "pause") {
 			if (ev) pauseRequested = true;
+		} else if (IsGameVerb(op)) {
+			// The game's own console/script verbs (loadmap, difficulty, set, ...),
+			// like hltas field-8 console commands.
+			if (ev) game::ExecGameLine(cmd.substr(cmd.find_first_not_of(" \t")));
 		} else {
 			return "unknown command '" + op + "'";
 		}
@@ -214,10 +238,23 @@ bool Load(const std::string& path, std::string& err)
 				newgameDifficulty = i;
 		if (!(ss >> newgameProfile))
 			newgameProfile = 1;
-		if (op == "load" && !diff.empty()) {
+		if (op == "map" && !diff.empty()) {
+			// newgame into Training, then the game's loadmap verb (loadmap from the
+			// menus crashes the game: no profile is active there).
+			mapName = diff;
+			std::string d;
+			ss.clear();
+			ss >> d;
+			newgameDifficulty = d.empty() || d == "normal" ? 0 : d == "hard" ? 1 : d == "easy" ? 2 : -1;
+			newgameProfile = 1;
+			if (newgameDifficulty < 0) {
+				err = "load_command map: unknown difficulty '" + d + "' (easy, normal or hard)";
+				return false;
+			}
+		} else if (op == "load" && !diff.empty()) {
 			// Profiles were copied from tas\profiles\<name>\ at startup; play from the menu.
 		} else if (op != "newgame" || newgameDifficulty < 0 || newgameProfile < 1 || newgameProfile > 6) {
-			err = "load_command '" + loadCommand + "' is not supported (use: menu, load <profile set>, or newgame easy|normal|hard [profile 1-6])";
+			err = "load_command '" + loadCommand + "' is not supported (use: menu, load <profile set>, newgame easy|normal|hard [profile 1-6], or map <name> [difficulty])";
 			return false;
 		}
 	}
@@ -329,6 +366,28 @@ bool NextFrame(FrameInput& out, double& frametime)
 		}
 		waitForPlayer = false;
 		Log("newgame: player present at frame %u (waited %u frames for the level)", game::FrameCount(), waitedFrames);
+		if (!mapName.empty())
+			mapPhase = 1;
+	}
+	if (mapPhase) {
+		frametime = 0.017;
+		if (mapPhase == 1) {
+			game::ExecGameLine("loadmap " + mapName);
+			mapPhase = 2;
+			waitedFrames = 0;
+			return true;
+		}
+		if (mapPhase == 2) {
+			if (game::GameState() == 1 && ++waitedFrames < 600)
+				return true;
+			mapPhase = 3;
+		}
+		if (game::GameState() != 1 || !game::Player()) {
+			++waitedFrames;
+			return true;
+		}
+		mapPhase = 0;
+		Log("map: %s loaded, player present at frame %u", mapName.c_str(), game::FrameCount());
 	}
 
 	while (currentFramebulk < totalFramebulks) {
