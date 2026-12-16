@@ -2,7 +2,12 @@
 
 These notes cover `FDNYFirefighter.exe` v2.03 (built Mar 8 2002, PDB path `g:\Everblaze2\Run\FDNYFirefighter.pdb`), `Genesis.dll`, `D3DDrv.dll` and `fmod.dll` 3.x.
 
+- **Installed exe:** SHA-1 `d237deae85353e50aed592a958ca9ece1beb5064` (SHA-256 `4b3b4dc1…fc3e`), the build FDNYCore calls "retail-1.1". The Ghidra project was imported from an earlier copy (SHA-1 `e9e643fc…`) with the same timestamp and size; only a few bytes differ, and every address here is valid for both.
+- **Genesis.dll:** SHA-1 `eb24ab0c39f3e67a0c5d131e061173a8d850a822`.
+
 The Ghidra project is `ghidra/fdny.gpr`. Functions named below are renamed in it, and the key ones have plate comments.
+
+**FDNYCore.** RichardFranksComputer's [fdny-tas](https://github.com/RichardFranksComputer/fdny-tas) (FDNYCore, a practice/speedrun plugin) and [fdny_info](https://github.com/RichardFranksComputer/fdny_info) hold a much larger decompilation of the same build: ~3,500 named functions, `core/addresses.json` (188 verified addresses), `docs/game-research.md` and `docs/evidence/`. We use them with the owner's permission. `ghidra/scripts/merge_fdnycore_labels.py` merges their Ghidra XML exports into our project (our names win; theirs go in a plate comment). Their names for our functions: `Engine_TickFrame` = `EverGame::FrameUpdate`, `EverGame_Update` = `GameSession::RunFrame`, `EverGame_LoadLevel` = `GameSession::LoadLevel`, `GameControls_IsDown` = `GameControls::IsHeld`, `MT_GenFloat01` = `Rand_Float01`, `MT_GenU32` = `MT19937_NextU32`.
 
 - **Exe:** image base `0x400000`, with no relocations, so the addresses are fixed.
   - `.text` 0x401000
@@ -21,7 +26,12 @@ Status markers: ✅ = confirmed in code, 🔶 = inferred, to verify at runtime.
 | `0x502ab8` | `GameClock`: two `Timer`s, at `+0x00` (game) and `+0x20` (`0x502ad8`, alternate). `+0x40` (`0x502af8`) selects the active one. |
 | `0x502afc` | GameClock elapsed time in ms (int) ✅ |
 | `0x502b04` | **Frame delta `dt`** (float, seconds). Read by almost all game logic ✅ |
-| `0x502aac` | Pointer to EverGame (`+0x6e4` is the profile/difficulty object) 🔶 |
+| `0x502aac` | `GameSession*` ✅. `+0x64` entity list head (node `+0` entity, `+4` next), `+0x3c8` MenuManager, `+0x3d8` current menu screen, `+0x660` map name given to `RequestLevelChange` (String), `+0x688` the menu's `TLevelInfo*` (`+0` name String, `+0x10` mission time), `+0x68c` level change pending, `+0x6e4` active `TPlayerInfo*` (profile; `+0x2c` difficulty 0/1/2), `+0x6f0` **game state** (1 in level, 2/3 loading, 0 menu) |
+| `0x502fb0` | `ScriptEngine` (static object). `ScriptEngine::ExecLine 0x470f10` (thiscall, one `String` by value, consumed) runs one console/script line ✅ |
+| `0x502a90` | Game console object (null until created; the `ImADeveloper` gate at `0x499370` decides) |
+| `0x502b18` | Menu UI object: cursor at `+0x288/+0x28c` (absolute, after the frame), previous at `+0x290/+0x294`, clamp rect `+0x274..+0x280` ✅ |
+| `0x5030c4` | Movies-disabled byte: `PlayMovie 0x485650` returns at once when set ✅ |
+| `0x501908` | The empty `String` rep (refcounted strings: chars at `+0xc`) |
 | `0x501a28` | MT19937 state, 624 dwords ✅ |
 | `0x4ff370` | MT "words left" counter (int) ✅ |
 | `0x5023ec` | MT next-word pointer ✅ |
@@ -91,6 +101,31 @@ The tempering masks look odd (`0xff3a58ad`, `0xffffdf8c`) because they are the s
 
 The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 
+**Who draws from the game RNG** (FDNYCore `docs/evidence/demos`, ~860 draws per frame on Bank). `Rand_Float01` inlines its own draw; `MT19937_NextU32` only serves `Rand_Below 0x404b30`.
+- Presentation: `ParticleSystem::Emit`, `WaterImpactFx::Draw`, `HoseGfx::RebuildGeometry`, `AshSim::*`, `Fire::EmitEmbers`, `FireFx::Init`, `MiscEmitterFXImpl::Update`, `Camera::UpdateShake`, `ROCSoundSystem::Play`, `TChatterSet::PlayRandom`, `StreamTube::BuildMesh`, `PlayerRescueEnt::DoFootstep`, menus.
+- Gameplay: `FireRescueEnt::TrySpawnSpreadFire 0x447a90`, `Hotspot::AdvanceActiveFire`, victim roam/idle/spawn, `RescueBot::*`.
+- So presentation code consumes gameplay randomness. That is deterministic for us because every session boots fresh on the virtual clock and renders exactly once per frame; FDNYCore, replaying inside a running game, had to split the stream instead.
+
+## Heap contents ✅ (desync source found)
+
+`FireRescueEnt+0xB8` is never initialised; its only writer is `inc [esi+0xB8]` (0x448533). The fire's heat handler (vtable `0x4e1780` slot 18, `0x4483a0`) only runs while it is 0..3, so **which fires take heat and spread depends on leftover heap bytes**, in the vanilla game too (found by FDNYCore). Leftover bytes differ from boot to boot: without a fix two Bank runs of the same script split at the first load frame (210 vs 209 entities after 38 s). Sessions therefore zero every new heap block (`RtlAllocateHeap`/`RtlReAllocateHeap` with `HEAP_ZERO_MEMORY`, plus `memset` after the exe's CRT `malloc 0x4b7dd1`, which `operator new 0x4a5a84` calls and whose small-block heap reuses memory). With it, three Bank runs are identical, entity list included. `ZeroHeap=1` in the ini.
+
+## Entities and level flow
+
+- **Entity list:** `[GameSession]+0x64`; nodes `{entity, next}`. Entity `+0x18` kind (2 victim, 6 fire), `+0x4c` position. Victim `+0x120` state (4 idle, 5 carried, 6 bot-claimed/delivered, 7 roaming), `+0x200`/`+0x204` spawn spot array/count. Fire `+0x70` mode, `+0x7c` centre, `+0x128` intensity. The state log hashes all of this.
+- **Fire spread** (`TrySpawnSpreadFire`): needs the fire's visual extents over a constant and `g_gameTimeMs >= fire+0x124`, then rolls against its strength. Fire strength is the Chebyshev distance from the player.
+- **Level changes** all go through `GameSession::RequestLevelChange 0x42a260` (thiscall: map String, hose map String). The frame loop loads the BSP later (`LoadLevel`).
+- **`loadmap <map>`** (a script verb) works in a level; from the menus it crashes (no active profile, null `TLevelInfo`). After `loadmap` the mission timer is not the level's (Bank showed ~45,000 s): the timer comes from the menu's `TLevelInfo`.
+- **Mission rules** live in `PlayerRescueEnt`: timer `+0x343c` = level time × difficulty factor, O₂ `+0x3450`, burn `+0x3538`, rescued `+0x352c`, total `+0x3528`, RescueBot enabled `+0x3424`.
+- **Victim spawns:** `VictimRescueEnt::SpawnAtSpot 0x45d5b0` picks a spot with the RNG; at `0x45d717` (`mov ecx,ebp; call SnapToFloor 0x49da00`) the position is set and not yet snapped. FDNYDeterministic hooks there to pin spots.
+- **RescueBot:** `TryStartRescue 0x455230` is the only way a bot claims a victim; `RescueBot::Construct` sets `enabled` with `mov byte [esi+0x18],1` at `0x4514f0` (imm8 at `0x4514f3`).
+
+## Menus ✅
+
+- The menus read the mouse through GameControls (`MOUSE_X`/`MOUSE_Y` axes, `MOUSE_LB`/`MOUSE_RB`), not window messages: `0x42d900` stores `(int)GetAxis("MOUSE_X")` in the UI object's `+0x288`, then adds the previous position and clamps.
+- Screens (640×480 UI coordinates): warning "Click to continue..." (495, 465); main menu "game" (97, 457), "scores", "options", "exit" along the bottom; career rows at y = 110 + 55·i for the six firefighters (name at x≈200, difficulty label at x≈437, delete at x≈508); briefing "GO!" (575, 450), "back", "options".
+- Clicking a difficulty label cycles normal → hard → easy. Fresh profiles all start at Training, normal.
+
 ## Audio / fmod ✅ (desync source found)
 
 - `SoundSystem_Play 0x4a0be0` calls `MT_GenFloat01` (the call at **`0x4a0d21`**) to pick a random start offset whenever a looping sound starts.
@@ -126,7 +161,9 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 | `MOUSE_LB`, `MOUSE_MB`, `MOUSE_WHEEL`, `ANY_KEY`, `ANY_MOUSE_BUTTON` | Raw-source names, which can also be queried by name |
 | `DBG_*` | Debug only |
 
-**Window messages** (`Engine_WndProc 0x4996c0`). The **menus/UI run on window messages, not DirectInput:**
+**Default bindings** (`GameControls::Construct`): W/A/S/D and arrows move, C / Ctrl crouch, Shift / Space use, 1–3 select axe / extinguisher / goggles, **left mouse = ACTION**, **right mouse = JUMP** (codes 0x103/0x105: mouse buttons). DIK codes: W 0x11, A 0x1e, S 0x1f, D 0x20, C 0x2e, Space 0x39.
+
+**Window messages** (`Engine_WndProc 0x4996c0`). Keys and text go to the UI as window messages; the mouse is also read from GameControls (see Menus):
 - `WM_KEYDOWN` → `FUN_00498fc0` (UI `+0x70`, otherwise app vt+0x24)
 - `WM_KEYUP` → `FUN_00499040`
 - `WM_CHAR` → `FUN_00499070` (text entry; `GetAsyncKeyState(VK_LCONTROL/RCONTROL/MENU)` for modifiers)
@@ -137,19 +174,20 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 **TAS consequences:**
 - Gameplay controls are injected at the GameControls level (IsDown/WasPressed/GetAxis by name). That's independent of bindings.
 - Raw DirectInput data and real window input messages are blocked during playback.
-- Menu input is injected as window messages at the start of each frame (field-8 `key`, `mouse`, `click`).
+- Keys are injected as window messages at the start of each frame (field-8 `key`, `kdown`, `kup`, `char`); the menu mouse goes through the `MOUSE_*` controls (`mouse`, `click`, `mdown`, `mup`).
 - `WM_ACTIVATEAPP` has to be filtered, or the game pauses when it loses focus.
 
-## Player ✅ / 🔶
+## Player ✅
 
 - `Player_ctor 0x453d50` and `Player_dtor 0x453ae0`. The vtable is `0x4e1c48`, and the size is around 0x3580.
 - Current player: `*(TPlayer**)(*(int*)0x503a78 + 0x30)`. It is NULL in menus.
 - Player `+0x140` is a sub-object with vtable `0x4e1c40`. Its update is at `0x452570` (not defined as a function in Ghidra yet; it starts with an SEH prologue). It handles look and movement:
   - **yaw** = `float @ player+0x3434` (sub-object `+0x32f4`), with `+= GetAxis("STEER_YAW")` ✅
   - **pitch** = `float @ player+0x3430` (sub-object `+0x32f0`), with `+= GetAxis("STEER_PITCH")` ✅
-  - Both are wrapped into `[-360, 360]` (constants at `0x4e1c20`/`0x4e1c24`), in **degrees**. 🔶 Which way 0° points, and the pitch sign/limits, are still to check at runtime.
+  - Both are wrapped into `[-360, 360]` (constants at `0x4e1c20`/`0x4e1c24`), in **degrees**. ✅ At runtime: yaw 90 faces +X and −90 faces −X; pitch positive looks up, clamped to ±45. Yaw grows to the left.
   - `+0x18c` (sub-object `+0x4c`) is the player state (3 means a ladder/special state is set by `0x4e0af0` control; 6 is another).
-- 🔶 **Position:** `vec3 @ player+0x4c` (copied from the spawn entity `+0x30` in the ctor). Still to confirm at runtime.
+- ✅ **Position:** `vec3 @ player+0x4c`, y up (a jump raises `+0x50`). Also (FDNYCore): velocity `+0xfc` (units/s), mins/maxs `+0x78`/`+0x84`, on-ground `+0x12c`, state `+0x18c`, safe/checkpoint `+0x3400`, mission time left `+0x343c`, O₂ `+0x3450`, burn `+0x3538`, tool slot `+0x357c`, hint UI `+0x5f4`.
+- The player pointer at `game+0x30` is **not NULL in the menus** (it holds small values like `0x2F`), so check the vtable (`0x4e1c48`) before using it.
 - `Hose_UpdateAim 0x466780`: when the hose is in use, the aim uses its own relative pitch/yaw at `player+0x230/+0x234` (clamped). Those come from the same STEER axes.
 
 ## Game flow and saves
@@ -161,9 +199,16 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
   - `EverGame_Update` checks the `+0x68c` pending flag and calls `EverGame_LoadLevel 0x42ab00(this, levelDesc)`.
   - That logs `TEverGame: Loading level "<name>"` and loads `Data\Maps\<name>.bsp`.
   - `FUN_0042f500` also calls it.
-- Menus use the UI system driven by window messages. A deterministic run therefore starts at the first engine frame after boot (`load_command menu`), and the script drives the menus itself.
+- A deterministic run starts at the first engine frame after boot (`load_command menu`), and the script drives the menus itself, or `newgame`/`map` drive them (FDNYTAS.md).
+- Sessions redirect `Saves\` to `tas\_session_saves\` (fresh, or copied from `tas\profiles\<name>\`), because the game rewrites the profiles while playing.
 
-## Open items (check at runtime in Phase 2/3)
-- Confirm position `player+0x4c`, and the yaw/pitch convention.
-- Confirm `0x4394a0` runs exactly once per `Engine_TickFrame`.
-- Confirm level loads don't depend on `Sleep` or real time (fmod stream preloading).
+## Runtime notes
+
+- **Display:** the D3D driver fails ("Failed to initialize main window") on current Windows without a wrapper; dgVoodoo2 (`DDraw.dll`, `D3DImm.dll`, `dgVoodoo.conf` with `FullScreenMode=false`) works. The driver still sizes its window to the desktop with `SetWindowPos`/`GetSystemMetrics`; `Windowed=1` keeps it at a 640×480 client area (only calls from the game's main thread are changed: DXGI calls from other threads must pass, or the game deadlocks).
+- **Intro movies** (`PlayMovie 0x485650`, DirectShow, full screen) change the desktop resolution; `SkipIntro=1` sets `0x5030c4`.
+- **Focus:** `Engine_MessageLoop` handles `WM_ACTIVATEAPP(0)` itself (`0x49947e`, before dispatch) and blocks in `GetMessage`; sessions filter it at `PeekMessageA`.
+- **Frame hook:** `Engine_TickFrame` runs once per engine frame; one `Engine_RenderFrame` follows each tick.
+
+## Open items
+- Confirm level loads don't depend on `Sleep` or real time (fmod stream preloading). Three-run checks on Training and Bank (menus, `loadmap`, fire spread) are identical so far.
+- FDNYCore saw entities land in different list positions in some replays (suspected: `EntityHandleTable` slot reuse). Not seen from a fresh boot; the world hash would show it.

@@ -41,6 +41,7 @@ uint32_t s_frame;           // frames run in this session
 bool s_paused;
 bool s_advance;             // run one frame while paused
 bool s_fastForward;
+bool s_forceFastForward;   // FDNYTAS_FASTFORWARD=1 (test runs)
 bool s_skipRender;
 bool s_injecting;           // our own window messages are being delivered
 double s_frametime = 0.017;
@@ -237,13 +238,13 @@ void PollHotkeys()
 {
 	bool focused = s_hwnd && GetForegroundWindow() == s_hwnd;
 	if (!focused) {
-		s_fastForward = false;
+		s_fastForward = s_forceFastForward;
 		return;
 	}
 	bool pause = KeyPressed(g_cfg.vkPause), advance = KeyPressed(g_cfg.vkAdvance);
 	bool resume = KeyPressed(g_cfg.vkResume), play = KeyPressed(g_cfg.vkPlay);
 	bool record = KeyPressed(g_cfg.vkRecord);
-	s_fastForward = (GetAsyncKeyState(g_cfg.vkFastForward) & 0x8000) != 0;
+	s_fastForward = s_forceFastForward || (GetAsyncKeyState(g_cfg.vkFastForward) & 0x8000) != 0;
 
 	if (play) {
 		if (s_mode == Mode::RECORDING)
@@ -835,6 +836,12 @@ void InstallHooks()
 		if (s_pendingMode == Mode::RECORDING && GetEnvironmentVariableA("FDNYTAS_SIMINPUT", sim, sizeof(sim)))
 			siminput::Load(ResolvePath(sim));
 		SetEnvironmentVariableA("FDNYTAS_SIMINPUT", nullptr);
+		char ff[8] = {};
+		if (GetEnvironmentVariableA("FDNYTAS_FASTFORWARD", ff, sizeof(ff)) && ff[0] == '1') {
+			s_forceFastForward = s_fastForward = true;
+			Log("Fast-forward from the start (FDNYTAS_FASTFORWARD=1)");
+		}
+		SetEnvironmentVariableA("FDNYTAS_FASTFORWARD", nullptr);
 		char ex[8] = {};
 		s_exitAtEnd = GetEnvironmentVariableA("FDNYTAS_EXIT", ex, sizeof(ex)) && ex[0] == '1';
 		SetEnvironmentVariableA("FDNYTAS_MODE", nullptr);
