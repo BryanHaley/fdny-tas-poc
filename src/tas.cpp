@@ -30,6 +30,16 @@ static bool haveYaw, havePitch;  // last commanded view angles
 static float lastYaw, lastPitch;
 static std::unordered_set<std::string> heldButtons; // mdown/mup state
 
+// load_command newgame: menu steps played before the script's frames, then
+// frames wait until the player exists.
+struct MenuStep { unsigned frames; std::string commands; };
+static std::vector<MenuStep> menuSteps;
+static size_t menuStep;
+static unsigned menuRepeat;
+static bool waitForPlayer;
+static unsigned waitedFrames;
+static int newgameDifficulty = -1, newgameProfile = 0;
+
 static double NormalizeDeg(double a)
 {
 	a = std::fmod(a, 360.0);
@@ -47,6 +57,11 @@ static void ResetTASPlaybackState()
 	saveName.clear();
 	frametime0ms.clear();
 	loadCommand.clear();
+	menuSteps.clear();
+	menuStep = menuRepeat = waitedFrames = 0;
+	waitForPlayer = false;
+	newgameDifficulty = -1;
+	newgameProfile = 0;
 	sharedSeed = 0;
 	nonSharedSeed = 0;
 	pauseRequested = false;
@@ -190,8 +205,21 @@ bool Load(const std::string& path, std::string& err)
 	}
 
 	if (!loadCommand.empty() && loadCommand != "menu") {
-		err = "load_command '" + loadCommand + "' is not supported (use: menu)";
-		return false;
+		std::istringstream ss(loadCommand);
+		std::string op, diff;
+		ss >> op >> diff;
+		static const char* names[] = {"normal", "hard", "easy"}; // the order clicks cycle through
+		for (int i = 0; i < 3; ++i)
+			if (diff == names[i])
+				newgameDifficulty = i;
+		if (!(ss >> newgameProfile))
+			newgameProfile = 1;
+		if (op == "load" && !diff.empty()) {
+			// Profiles were copied from tas\profiles\<name>\ at startup; play from the menu.
+		} else if (op != "newgame" || newgameDifficulty < 0 || newgameProfile < 1 || newgameProfile > 6) {
+			err = "load_command '" + loadCommand + "' is not supported (use: menu, load <profile set>, or newgame easy|normal|hard [profile 1-6])";
+			return false;
+		}
 	}
 
 	// Check the frames once, so mistakes show up before playback starts.
@@ -228,6 +256,31 @@ void Start()
 	currentFramebulk = std::min(startFramebulk, totalFramebulks);
 	currentRepeat = 0;
 	startFramebulk = 0;
+
+	menuSteps.clear();
+	menuStep = menuRepeat = waitedFrames = 0;
+	waitForPlayer = false;
+	if (newgameDifficulty >= 0) {
+		// Warning screen -> main menu "game" -> career: set the difficulty of the
+		// chosen (fresh) profile, pick it -> briefing "GO!" -> wait for the level.
+		auto click = [](int x, int y, unsigned after) {
+			char b[64];
+			snprintf(b, sizeof(b), "mouse %d %d", x, y);
+			menuSteps.push_back({5, b});
+			menuSteps.push_back({1, "click l"});
+			menuSteps.push_back({after, ""});
+		};
+		int rowY = 110 + 55 * (newgameProfile - 1);
+		menuSteps.push_back({60, ""});
+		click(495, 465, 120);  // "Click to continue..."
+		click(97, 457, 120);   // "game"
+		for (int i = 0; i < newgameDifficulty; ++i)
+			click(437, rowY, 30); // difficulty label
+		click(200, rowY, 240); // profile name
+		click(575, 450, 1);    // "GO!"
+		waitForPlayer = true;
+		Log("newgame: difficulty click(s) %d, profile %d; %u menu steps", newgameDifficulty, newgameProfile, (unsigned)menuSteps.size());
+	}
 }
 
 bool Running() { return runningFrames; }
@@ -256,6 +309,27 @@ bool NextFrame(FrameInput& out, double& frametime)
 	pauseRequested = false;
 	if (!runningFrames)
 		return false;
+
+	if (menuStep < menuSteps.size()) {
+		frametime = 0.017;
+		auto& st = menuSteps[menuStep];
+		RunCommands(st.commands, &out, menuRepeat == 0);
+		if (++menuRepeat >= st.frames) {
+			menuRepeat = 0;
+			++menuStep;
+		}
+		return true;
+	}
+	if (waitForPlayer) {
+		if (!game::Player()) {
+			frametime = 0.017;
+			if (++waitedFrames == 6000)
+				Log("newgame: still no player after %u frames", waitedFrames);
+			return true;
+		}
+		waitForPlayer = false;
+		Log("newgame: player present at frame %u (waited %u frames for the level)", game::FrameCount(), waitedFrames);
+	}
 
 	while (currentFramebulk < totalFramebulks) {
 		auto& f = input.GetFrame(currentFramebulk);
