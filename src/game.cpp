@@ -428,6 +428,16 @@ void __fastcall h_TickFrame(void* self, void* edx)
 		s_frametime = ft;
 		pauseAfter = tas::PauseRequested();
 	} else {
+		if (siminput::EndRequested()) {
+			EndSession("Recording finished (siminput end)");
+			if (s_exitAtEnd) {
+				Log("FDNYTAS_EXIT set: exiting");
+				TerminateProcess(GetCurrentProcess(), 0);
+			}
+			o_TickFrame(self, edx);
+			return;
+		}
+		siminput::BeginFrame(s_frame);
 		recorder::BeginFrame();
 	}
 
@@ -565,8 +575,15 @@ float __fastcall h_GetAxis(void* self, void* edx, void* name)
 	return v;
 }
 
+void* s_keyboardDevice;
+
 HRESULT __stdcall h_GetDeviceData(void* self, DWORD cb, void* data, DWORD* inOut, DWORD flags)
 {
+	if (s_mode == Mode::RECORDING && siminput::Active()) {
+		DWORD none = 0;
+		o_GetDeviceData(self, cb, nullptr, &none, 0); // keep the device state current; data dropped
+		return siminput::Fill(self == s_keyboardDevice, cb, data, inOut);
+	}
 	HRESULT hr = o_GetDeviceData(self, cb, data, inOut, flags);
 	if (s_mode == Mode::PLAYBACK) {
 		// Real keyboard/mouse never reach the game during playback.
@@ -580,6 +597,9 @@ HRESULT __stdcall h_GetDeviceData(void* self, DWORD cb, void* data, DWORD* inOut
 HRESULT __stdcall h_CreateDevice(void* self, const GUID& guid, void** out, void* outer)
 {
 	HRESULT hr = o_CreateDevice(self, guid, out, outer);
+	// GUID_SysKeyboard is {6F1D2B61-D5A0-11CF-BFC7-444553540000}.
+	if (SUCCEEDED(hr) && out && *out && guid.Data1 == 0x6F1D2B61)
+		s_keyboardDevice = *out;
 	if (SUCCEEDED(hr) && out && *out && !o_GetDeviceData) {
 		void** vt = *reinterpret_cast<void***>(*out);
 		if (MH_CreateHook(vt[10], (void*)h_GetDeviceData, (void**)&o_GetDeviceData) == MH_OK) {
@@ -747,6 +767,10 @@ void InstallHooks()
 			Log("Profile set '%s' not found in tas\\profiles\\: session cancelled", loadName.c_str());
 			s_pendingMode = Mode::NONE;
 		}
+		char sim[MAX_PATH] = {};
+		if (s_pendingMode == Mode::RECORDING && GetEnvironmentVariableA("FDNYTAS_SIMINPUT", sim, sizeof(sim)))
+			siminput::Load(ResolvePath(sim));
+		SetEnvironmentVariableA("FDNYTAS_SIMINPUT", nullptr);
 		char ex[8] = {};
 		s_exitAtEnd = GetEnvironmentVariableA("FDNYTAS_EXIT", ex, sizeof(ex)) && ex[0] == '1';
 		SetEnvironmentVariableA("FDNYTAS_MODE", nullptr);

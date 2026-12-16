@@ -153,6 +153,14 @@ namespace recorder {
 	size_t Frames();
 }
 
+namespace siminput {
+	bool Load(const std::string& path);
+	bool Active();
+	bool EndRequested();
+	void BeginFrame(unsigned frame);
+	HRESULT Fill(bool keyboard, DWORD cb, void* data, DWORD* inOut);
+}
+
 namespace profiles {
 	// Redirect Saves\ to a fresh per-session folder (filled from tas\profiles\<name>\
 	// for `load_command load <name>`). Call before the game reads its profiles.

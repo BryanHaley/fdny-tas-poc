@@ -14,6 +14,7 @@ static std::string s_path, s_frametime;
 static HLTAS::Input s_out;
 static HLTAS::Frame s_pending;      // framebulk being extended
 static bool s_havePending;
+static std::string s_pendingState; // state commands of the pending bulk
 static size_t s_frames;
 static std::string s_header;        // comments for the first framebulk
 
@@ -24,7 +25,6 @@ static bool s_yawSet, s_pitchSet;
 static float s_yaw, s_pitch;
 static std::vector<std::string> s_cmds;
 static std::map<std::string, bool> s_prevHeld;
-static int s_mouseX = -1, s_mouseY = -1, s_pendX = -1, s_pendY = -1;
 
 static std::string Sha1(const std::string& path)
 {
@@ -80,11 +80,18 @@ void Start(const std::string& path, const std::string& frametime, unsigned seed,
 	s_frametime = frametime;
 	s_out.Clear();
 	s_out.SetProperty("seed", std::to_string(seed) + " " + std::to_string(engineSeed));
-	s_out.SetProperty("load_command", "menu");
+	// Recordings start from boot: menu, or load <profile set> (newgame would need
+	// the menu driver to run while recording, so it is recorded as menu).
+	std::string load = g_cfg.recordLoad.compare(0, 5, "load ") == 0 ? g_cfg.recordLoad : "menu";
+	if (load != g_cfg.recordLoad)
+		Log("RecordLoad '%s' is recorded as 'menu' (the menus are part of the recording)", g_cfg.recordLoad.c_str());
+	s_out.SetProperty("load_command", load);
+	auto demo = path.substr(path.find_last_of("\\/") + 1);
+	demo = demo.substr(0, demo.find('.'));
+	s_out.SetProperty("demo", demo);
 	s_havePending = false;
 	s_frames = 0;
 	s_prevHeld.clear();
-	s_mouseX = s_mouseY = s_pendX = s_pendY = -1;
 
 	char exe[MAX_PATH];
 	GetModuleFileNameA(nullptr, exe, MAX_PATH);
@@ -139,35 +146,17 @@ void OnAxis(const std::string& name, float v, float base, bool basePresent)
 		s_axes[name] = v;
 }
 
-static void FlushMouse()
-{
-	if (s_pendX >= 0 && (s_pendX != s_mouseX || s_pendY != s_mouseY)) {
-		s_cmds.push_back("mouse " + std::to_string(s_pendX) + " " + std::to_string(s_pendY));
-		s_mouseX = s_pendX;
-		s_mouseY = s_pendY;
-	}
-}
-
 void OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
-	if (!s_active)
+	// The game reads the mouse, and its controls, through DirectInput; those are
+	// recorded from the control answers. Window messages only matter for keys
+	// (text entry), and auto-repeats are left out: they are not the player's input.
+	if (!s_active || (lp & (1 << 30)) && (msg == WM_KEYDOWN || msg == WM_CHAR))
 		return;
-	int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
 	switch (msg) {
-	case WM_MOUSEMOVE:
-		s_pendX = x;
-		s_pendY = y;
-		return;
-	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mdown l"); return;
-	case WM_LBUTTONUP: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mup l"); return;
-	case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mdown r"); return;
-	case WM_RBUTTONUP: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mup r"); return;
-	case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mdown m"); return;
-	case WM_MBUTTONUP: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mup m"); return;
-	case WM_MOUSEWHEEL: FlushMouse(); s_cmds.push_back("wheel " + std::to_string((short)HIWORD(wp) / WHEEL_DELTA)); return;
-	case WM_KEYDOWN: FlushMouse(); s_cmds.push_back("kdown " + NameFromVK((int)wp)); return;
-	case WM_KEYUP: FlushMouse(); s_cmds.push_back("kup " + NameFromVK((int)wp)); return;
-	case WM_CHAR: FlushMouse(); s_cmds.push_back("char " + std::to_string((unsigned)wp)); return;
+	case WM_KEYDOWN: s_cmds.push_back("kdown " + NameFromVK((int)wp)); return;
+	case WM_KEYUP: s_cmds.push_back("kup " + NameFromVK((int)wp)); return;
+	case WM_CHAR: s_cmds.push_back("char " + std::to_string((unsigned)wp)); return;
 	default: return;
 	}
 }
@@ -181,17 +170,27 @@ static const char* ToolName(const std::string& control)
 	return nullptr;
 }
 
+// The fields FDNY uses (HLTAS::Frame::IsEqualToMovementFrame also compares
+// HLStrafe fields the recorder never sets).
+static bool SameMovement(const HLTAS::Frame& a, const HLTAS::Frame& b)
+{
+	return a.Forward == b.Forward && a.Left == b.Left && a.Right == b.Right && a.Back == b.Back
+		&& a.Jump == b.Jump && a.Duck == b.Duck && a.Use == b.Use && a.Attack1 == b.Attack1
+		&& a.Frametime == b.Frametime
+		&& a.HasYaw() == b.HasYaw() && (!a.HasYaw() || a.GetYaw() == b.GetYaw())
+		&& a.PitchPresent == b.PitchPresent && (!a.PitchPresent || a.GetPitch() == b.GetPitch());
+}
+
 void EndFrame()
 {
 	if (!s_active)
 		return;
-	FlushMouse();
 
 	HLTAS::Frame f;
 	f.Frametime = s_frametime;
 	f.SetRepeats(1);
 	std::map<std::string, bool> held;
-	std::vector<std::string> cmds;
+	std::vector<std::string> cmds, state; // event commands, state commands (hold/axis)
 	for (auto& kv : s_isDown) {
 		if (!kv.second)
 			continue;
@@ -205,7 +204,7 @@ void EndFrame()
 		else if (n == "CROUCH") f.Duck = true;
 		else if (n == "USE") f.Use = true;
 		else if (n == "ACTION") f.Attack1 = true;
-		else cmds.push_back("hold " + n);
+		else state.push_back("hold " + n);
 	}
 	// Playback derives a press from "held now, not held last frame"; write only
 	// the presses that rule gets wrong.
@@ -224,7 +223,7 @@ void EndFrame()
 		if (kv.second != 0.f) {
 			char buf[64];
 			snprintf(buf, sizeof(buf), "axis %s %.9g", kv.first.c_str(), kv.second);
-			cmds.push_back(buf);
+			state.push_back(buf);
 		}
 	cmds.insert(cmds.begin(), s_cmds.begin(), s_cmds.end());
 	s_cmds.clear();
@@ -236,21 +235,21 @@ void EndFrame()
 		f.PitchPresent = true;
 		f.SetPitch(s_pitch);
 	}
-	for (size_t i = 0; i < cmds.size(); ++i)
-		f.Commands += (i ? ";" : "") + cmds[i];
+	std::string stateStr;
+	for (size_t i = 0; i < state.size(); ++i)
+		stateStr += (i ? ";" : "") + state[i];
+	f.Commands = stateStr;
+	for (auto& c : cmds)
+		f.Commands += (f.Commands.empty() ? "" : ";") + c;
 
 	if (s_frames == 0)
 		f.Comments = s_header;
 
-	// Merge into the current framebulk when this frame is the same apart from
-	// commands: a bulk's commands run on its first frame only, so a frame
-	// without commands can always extend it.
-	if (s_havePending && f.Commands.empty()) {
-		HLTAS::Frame same = f;
-		same.Commands = s_pending.Commands;
-		same.Comments = s_pending.Comments;
-		same.SetRepeats(s_pending.GetRepeats());
-		if (same.IsEqualToMovementFrame(s_pending)) {
+	// Merge into the current framebulk when this frame has no event commands and
+	// is otherwise the same: event commands run on a bulk's first frame only,
+	// and state commands (hold/axis) on every frame, so those must match.
+	if (s_havePending && cmds.empty() && stateStr == s_pendingState) {
+		if (SameMovement(f, s_pending)) {
 			s_pending.SetRepeats(s_pending.GetRepeats() + 1);
 			++s_frames;
 			BeginFrame();
@@ -258,6 +257,7 @@ void EndFrame()
 		}
 	}
 	FlushPending();
+	s_pendingState = stateStr;
 	s_pending = f;
 	s_havePending = true;
 	++s_frames;

@@ -2,9 +2,7 @@
 
 FDNYTAS is the hltas format from Bunnymod XT, adapted to FDNY Firefighter. It copies hltas as closely as possible: the file layout, comments, properties, framebulk fields, letters and special frames all follow hltas. Every place where FDNY behaves differently is listed in [Deviations from hltas](#deviations-from-hltas).
 
-The hltas sources this follows are `hltas reference.pdf` and the reference parser in `BunnymodXT/hlstrafe/hltas`.
-
-> **Status:** draft. Items marked **TBD** depend on reverse-engineering results (see ROADMAP.md).
+Scripts are read and written by the hltas crate itself (`external/hltas`, taken from BXT), unchanged. Any file the tool accepts is valid hltas, and hltas tools can read it.
 
 ## Script layout
 
@@ -14,11 +12,9 @@ frames
 <frames>
 ```
 
-- **Comments:** `//` starts a comment that runs to the end of the line.
-- **Whitespace:** leading and trailing whitespace and blank lines are ignored. Whitespace is not allowed inside a framebulk line.
-- **Loading a script:** press the load hotkey, or put `script=<path>` in `fdnytas.ini` (an `autoload` option). Paths are relative to the game folder.
-- **When playback starts:** on the first game frame after the start state from `load_command` has been reached.
-- **Parsing:** scripts are parsed by the hltas crate itself (taken from BXT). Any file the tool accepts is valid hltas, and hltas tools can read it.
+- **Comments:** `//` starts a comment line.
+- **Paths:** scripts live in the game folder, usually `D:\Games\FDNY\tas\`. Paths in `fdnytas.ini` are relative to the game folder.
+- **When playback starts:** every session (playback or recording) starts from a fresh boot. Pressing Play (F9) restarts the game with the script queued; the first framebulk runs on the first engine frame, at the warning screen.
 
 ## Properties section
 
@@ -27,14 +23,22 @@ One `name value` pair per line.
 | Property | Required | Meaning |
 |---|---|---|
 | `version 1` | yes, first line | Format revision. |
-| `seed <game> <engine>` | no | **game:** seed for FDNY's own Mersenne-Twister-style RNG. **engine:** seed for Genesis.dll's CRT `rand()`. Mirrors hltas `seed <shared> <nonshared>`. If omitted, both are 0. |
-| `load_command <mode> [args]` | yes | Where playback starts, using the hltas property of the same name (BXT runs it to load the start map). The tool runs it before frame 0. `load_command newgame <difficulty>` starts a new game from the main menu (`easy` / `normal` / `hard`). `load_command load <savename>` loads a save from `Saves\`. `load_command menu` boots to the main menu, and the script drives the menu itself. **TBD:** confirm which modes the game supports. |
-| `frametime0ms <t>` | no | Kept for compatibility. Accepted and ignored, because FDNY has no 0 ms frame trick. |
-| `demo <name>` | no | Different meaning: FDNY has no demos, so this writes a per-frame state-hash log to `tas\<name>.log` for desync checking. |
-| `save <name>` | no | Saves the game to this name after the script finishes, if the game supports saving at that point. **TBD.** |
-| `hlstrafe_version <n>` | no | Accepted and ignored. |
+| `seed <game> <engine>` | no | **game:** seed for FDNY's Mersenne Twister (`MT_Seed 0x404b50`). **engine:** seed for Genesis.dll's CRT `rand()` (`holdrand`). Mirrors hltas `seed <shared> <nonshared>`. Default 0 0. |
+| `load_command <mode>` | no | Start state, using the hltas property of the same name. See below. Default `menu`. |
+| `demo <name>` | no | FDNY has no demos, so this names the per-frame state-hash log: `tas\<name>.log`. Without it the log is `tas\state.log`. |
+| `frametime0ms`, `save`, `hlstrafe_version` | no | Accepted and ignored. |
 
-The hltas parser silently drops any other property. Put extra information (author, rerecords, binary hashes) in `//` comments at the top of the frames section.
+The hltas parser silently drops other properties. Put extra information in `//` comments; the recorder writes the exe and Genesis.dll SHA-1s and the rerecord count that way.
+
+### `load_command` modes
+
+| Mode | Start state |
+|---|---|
+| `menu` | Boot with fresh profiles. The script's first frame is the warning screen; the script drives the menus itself with `mouse`/`click`. |
+| `newgame <easy\|normal\|hard> [profile]` | Boot with fresh profiles, then the tool clicks through the warning screen, main menu ("game"), the career screen (sets the difficulty of firefighter `profile`, 1–6, default 1, and picks it) and the briefing ("GO!"). It then waits until the player exists, and the script's first framebulk runs on the first frame in the level. This menu sequence takes a fixed number of frames, so it is deterministic too. |
+| `load <name>` | Boot with the profiles copied from `tas\profiles\<name>\*.rb` (copy them from `Saves\` to keep a career state). Then as `menu`. |
+
+FDNY's saves are career profiles (`Saves\player%i.rb`), not mid-level saves, and the game rewrites them while playing. During a session the tool redirects `Saves\` to `tas\_session_saves\`, which is emptied (or filled from `tas\profiles\<name>\`) at boot. The real profiles are never touched by a TAS run.
 
 ## Frames section
 
@@ -44,100 +48,116 @@ The fields are the same 8 as hltas:
 
 ```
 autofuncs|movement|actions|frametime|yaw|pitch|count|commands
-----------|flrbud|jdu12r|0.016666667|90|-10|60|tool axe
+----------|f-----|j-----|0.017|90|-10|60|tool axe
 ```
 
 Trailing fields can be left out, together with their separators, exactly as in hltas.
 
-**Field 1: autofuncs (`sXXljdbcgw`).** The field is kept so lines stay aligned, and it must be all dashes (`----------`). The hltas autofuncs (strafing, lgagst, jumpbug and so on) depend on the Half-Life movement code, which FDNY doesn't have. The field is reserved for FDNY-specific automation later.
+**Field 1: autofuncs (`sXXljdbcgw`).** Kept so lines stay aligned. FDNY has none of the Half-Life movement code these drive, so they are ignored (with a warning).
 
-**Field 2: movement (`flrbud`).**
+**Field 2: movement (`flrbud`).** The hltas parser needs the letters in this order.
 
-| Letter | hltas | FDNY control |
-|---|---|---|
-| `f` | forward | `MOVE_FORWARD` |
-| `l` | left | `MOVE_LEFT` |
-| `r` | right | `MOVE_RIGHT` |
-| `b` | back | `MOVE_BACKWARD` |
-| `u` | up | none (must be `-`). **TBD:** does FDNY have climb or ladder movement? |
-| `d` | down | none (must be `-`) |
+| Letter | FDNY control |
+|---|---|
+| `f` | `MOVE_FORWARD` |
+| `l` | `MOVE_LEFT` |
+| `r` | `MOVE_RIGHT` |
+| `b` | `MOVE_BACKWARD` |
+| `u`, `d` | none; ignored with a warning |
 
 **Field 3: actions (`jdu12r`).**
 
-| Letter | hltas | FDNY control |
-|---|---|---|
-| `j` | jump | `JUMP` |
-| `d` | duck | `CROUCH` |
-| `u` | use | `USE` |
-| `1` | attack1 | `ACTION` (use the current tool: swing the axe, spray the hose or extinguisher) |
-| `2` | attack2 | none (must be `-`). **TBD:** does FDNY have a secondary action? |
-| `r` | reload | none (must be `-`) |
-
-These letters are game controls, not physical keys. The tool feeds the input through the key the game has bound to each control, so scripts keep working if the user changes their bindings. Mouse buttons work the same way.
-
-**Field 4: frametime.** Seconds per frame, for example `0.016666667` for 60 FPS. The virtual clock adds exactly this much each frame. Millisecond timers (`timeGetTime`, `GetTickCount`) are driven by an accumulator that rounds the total time, not each frame, so 60 FPS produces a 16/17/17 ms pattern without drifting.
-
-**Fields 5 and 6: yaw and pitch.** These are absolute view angles in degrees, in FDNY's own convention (**TBD:** 0° direction and sign, found with Ghidra). The tool writes them straight into the player's view angles before the game logic runs that frame. `-` leaves the angle unchanged. During playback, real mouse look is suppressed. Because there's no strafing, the yaw field never holds point coordinates.
-
-**Field 7: frame count.** The number of frames the bulk lasts. Must be at least 1.
-
-**Field 8: commands.** FDNY has no console, so this field holds tool commands separated by `;`. As in hltas, they run on every frame of the bulk.
-
-| Command | Effect |
+| Letter | FDNY control |
 |---|---|
-| `tool axe\|ext\|hose\|goggles` | Presses `SELECT_AXE` / `SELECT_EXT` / `SELECT_HOSE` / `SELECT_GOGGLES` for this frame. This is the equivalent of the HL weapon `slotN` commands. |
-| `key <DIK_NAME>` | Holds a raw DirectInput key for this frame, for menus and anything that isn't bound to a control. Example: `key DIK_ESCAPE`. |
-| `mouse <dx> <dy>` | Raw mouse movement this frame (menu cursor). This is ignored for view angles when yaw or pitch is set. |
-| `click <l\|r\|m>` | Holds a mouse button this frame. |
-| `wheel <n>` | Mouse wheel delta. |
-| `pause` | Pauses playback here (frame-advance mode). Same as the `bxt_tas_` pause markers. |
+| `j` | `JUMP` |
+| `d` | `CROUCH` |
+| `u` | `USE` |
+| `1` | `ACTION` (swing the axe, spray the hose or extinguisher) |
+| `2`, `r` | none; ignored with a warning |
+
+These letters are game controls, not keys. The tool answers the game's control queries (`GameControls_IsDown/WasPressed/GetAxis`) by control name, so scripts work whatever the user's key bindings are.
+
+**Field 4: frametime.** Seconds per frame. The virtual clock advances by exactly this much; the millisecond timers use an accumulator, so fractional frametimes don't drift. The game itself clamps its frame delta, so values outside 0.017–0.1 give a warning. Recording uses `RecordFrametime` from the ini (default `0.017`).
+
+**Fields 5 and 6: yaw and pitch.** Absolute view angles in degrees, in FDNY's convention:
+- **yaw** is the player's `+0x3434` angle. Yaw 90 faces +X; yaw −90 (or 270) faces −X. Position is `(x, y, z)` with **y up**.
+- **pitch** is `+0x3430`; positive looks **up**. The game clamps it to ±45.
+
+The tool turns the view through the game's `STEER_YAW`/`STEER_PITCH` axes, by the difference between the target and the current angle, so the game applies it the same way it applies the mouse. `-` leaves the angle as it is, and real mouse look is blocked during playback.
+
+**Field 7: frame count.** Number of frames in the bulk, at least 1.
+
+**Field 8: commands.** FDNY has no console, so this field holds tool commands separated by `;`. **State** commands apply on every frame of the bulk; **event** commands run once, on the bulk's first frame.
+
+| Command | Kind | Effect |
+|---|---|---|
+| `tool axe\|ext\|hose\|goggles` | event | Presses `SELECT_AXE` / `SELECT_EXT` / `SELECT_HOSE` / `SELECT_GOGGLES`. The equivalent of HL's `slotN`. |
+| `hold <CONTROL>` | state | Holds any game control by name, e.g. `hold MOVE_FORWARD`, or one with no letter. |
+| `press <CONTROL>` | event | Makes `WasPressed(CONTROL)` true this frame. |
+| `nopress <CONTROL>` | event | Makes `WasPressed(CONTROL)` false this frame, even if the control is held. |
+| `axis <CONTROL> <value>` | state | Answers `GetAxis(CONTROL)` with a value, e.g. `axis MOUSE_WHEEL 120`. |
+| `key <name>` | event | Sends a key press (WM_KEYDOWN, WM_CHAR, WM_KEYUP) to the game window. Names are Windows virtual keys: `A`, `1`, `RETURN`, `ESCAPE`, `F1`, `VK_SPACE`, `0x41`. |
+| `kdown <name>` / `kup <name>` | event | Just the key-down or key-up message. |
+| `char <code>` | event | A WM_CHAR with this character code (text entry). |
+| `mouse <x> <y>` | event | Moves the menu cursor to (x, y) in the game's 640×480 UI coordinates, through the `MOUSE_X`/`MOUSE_Y` axes. |
+| `click <l\|r\|m>` | event | Holds `MOUSE_LB`/`MOUSE_RB`/`MOUSE_MB` for this frame (a click on the menus). |
+| `mdown <button>` / `mup <button>` | event | Holds the mouse button from this frame until `mup`. |
+| `wheel <notches>` | event | `MOUSE_WHEEL` axis of notches × 120 this frame. |
+| `pause` | event | Pauses playback on this frame (frame-advance mode), like the `bxt_tas_` pause markers. |
+
+Window messages from `key`, `kdown`, `kup` and `char` are delivered to the game's window procedure at the start of the frame. Mouse input goes through the controls, because that is how the game's menus read it.
 
 ### Special frames
 
-These are property lines inside the frames section, as in hltas.
+Property lines inside the frames section, as in hltas.
 
 | Line | Meaning |
 |---|---|
-| `seed <game>` | Reseeds the game RNG at the next level load, like hltas `seed`. |
-| `reset <engine>` | Reseeds the engine RNG immediately. The name is taken from hltas; FDNY doesn't restart the game here. |
-| `save <name>` | Saves and immediately reloads, like hltas `save`. **TBD:** whether the game allows saving here. |
-| `change yaw to <a> over <t> s` / `change pitch to <a> over <t> s` | Smooth angle change, same as hltas. |
+| `seed <game>` | Reseeds the game RNG immediately. |
+| `reset <engine>` | Restarts the game from boot (like hltas `reset` restarting the game), with `<engine>` as the new engine seed, then carries on with the next line. The start state (`load_command`) is rebuilt first. |
+| `change yaw to <a> over <t> s`, `change pitch to <a> over <t> s` | Smooth angle change, as in hltas. Other `change` targets are ignored. |
+| `save <name>` | Not supported, because FDNY has no mid-level saves (logged and skipped). |
 
-The hltas properties `buttons`, `lgagstminspeed`, `strafing`, `target_yaw` and `frametime0ms` are accepted for compatibility and have no effect.
+`buttons`, `lgagstminspeed`, `strafing`, `target_yaw` and `frametime0ms` lines are accepted and have no effect.
 
 ## Recording
 
-While recording, the tool writes one framebulk per frame and merges a frame into the previous bulk if every field matches:
+F11 restarts the game and records from boot (`load_command` from the ini's `RecordLoad`, default `menu`) at the fixed `RecordFrametime`. Each frame the recorder writes down what the game asked and what it was told:
 
-- the controls that are held (letters)
-- the frametime (fixed while recording)
-- the yaw and pitch (actual angles after the game applies the mouse, printed with enough precision to round-trip: 9 significant digits)
-- the field-8 commands: tool selection, and raw keys or clicks that aren't bound to a control
+- the controls held (as letters where one exists, otherwise `hold`);
+- control presses (`press`, or `tool` for tool selection) and presses the game did not see (`nopress`);
+- the view: yaw and pitch after the frame, as absolute angles, whenever they changed;
+- other axes the game read (`axis`), including the menu cursor;
+- keyboard and mouse window messages (`key`/`kdown`/`kup`/`char`, `mouse`, `mdown`/`mup`, `wheel`).
 
-Because yaw and pitch are stored as absolute angles, mouse look during play produces a new bulk on almost every frame. That's expected, and it can be edited down later. The recorder writes `version 1`, `seed` and `load_command`. It also adds comment lines with the SHA-1 of the exe and Genesis.dll and the rerecord count.
+Frames with identical fields and no commands are merged into one framebulk. F11 again stops and saves with `HLTAS::Input::Save` to `RecordFile` (default `tas\recording.fdnytas`). The header holds `version`, `seed`, `load_command`, `demo`, and comment lines with the date, both SHA-1s and the rerecord count.
 
 ## Example
 
 ```
 version 1
-seed 12345 0
-load_command newgame normal
-demo run1
+seed 1234 5678
+load_command newgame hard 2
+demo newgame
 frames
-// exe sha1 <...>  genesis sha1 <...>  rerecords 0
-// skip intro
-----------|------|------|0.016666667|-|-|30|key DIK_ESCAPE
-----------|f-----|------|0.016666667|90|0|120|tool axe
-----------|f-----|j-----|0.016666667|90|0|1
-----------|f-r---|---1--|0.016666667|75.5|-5|40
+----------|f-----|------|0.017|-|-|120
+----------|f-----|j-----|0.017|-90|-|1
+----------|f-----|------|0.017|-90|-|100
+----------|fl----|------|0.017|-|-|60
+----------|------|------|0.017|-|-|1|tool axe
+----------|------|---1--|0.017|-|10|30
 ```
 
 ## Deviations from hltas
 
-1. Autofuncs (field 1) are reserved and must be all dashes.
-2. `u` and `d` (movement), and `2` and `r` (actions), have no FDNY control and must be `-` until reverse engineering finds a use.
-3. Field 8 holds tool commands, not console commands.
-4. `load_command` is required and holds a tool start mode (newgame, load, menu), not console commands.
-5. `demo` writes a state-hash log, because FDNY has no demos.
-6. `seed` means the game RNG and engine RNG, not the shared and non-shared RNG.
-7. The file extension is `.fdnytas`. The syntax is otherwise valid hltas, so hltas tools can read it.
+1. **Autofuncs** (field 1), movement `u`/`d` and actions `2`/`r` have no FDNY meaning and are ignored with a warning.
+2. **Field 8** holds tool commands (table above), not console commands, and only state commands (`hold`, `axis`) repeat on every frame of a bulk; event commands run on its first frame. In hltas, every command runs on every frame of the bulk.
+3. **`load_command`** holds a start mode (`menu`, `newgame`, `load`), not console commands, and every session starts from a fresh boot.
+4. **`load <name>`** loads a set of career profiles from `tas\profiles\<name>\`, not a save game.
+5. **`save` frames** are not supported, because FDNY has no mid-level saves.
+6. **`reset`** relaunches the game process and rebuilds the start state.
+7. **`demo`** names the state-hash log, because FDNY has no demos.
+8. **`seed`** seeds FDNY's Mersenne Twister and Genesis.dll's `rand()`, not HL's shared and non-shared RNG. A `seed` frame takes effect immediately.
+9. **Yaw/pitch** are FDNY's angles (yaw 90 = +X, pitch positive up, ±45 clamp), applied through the game's steer axes.
+10. **Frametime** is clamped by the game to about 0.017–0.1 s.
+11. The file extension is `.fdnytas`. The syntax is otherwise unchanged hltas.
