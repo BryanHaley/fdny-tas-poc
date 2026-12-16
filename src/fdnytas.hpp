@@ -1,0 +1,155 @@
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <mmsystem.h>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <unordered_set>
+
+#define FDNYTAS_VERSION "0.1.0"
+
+// ---------------------------------------------------------------------------
+// Game addresses (FDNYFirefighter.exe v2.03, fixed image base 0x400000).
+// See RE_NOTES.md for how each was found.
+// ---------------------------------------------------------------------------
+namespace addr {
+	constexpr uintptr_t Engine_TickFrame      = 0x49a310; // thiscall(engine)
+	constexpr uintptr_t Engine_RenderFrame    = 0x499e60; // thiscall(engine)
+	constexpr uintptr_t Engine_WndProc        = 0x4996c0; // stdcall WNDPROC
+	constexpr uintptr_t GameControls_IsDown   = 0x438480; // thiscall(ctrls, String*) -> bool
+	constexpr uintptr_t GameControls_WasPressed = 0x438550; // thiscall(ctrls, String*) -> bool
+	constexpr uintptr_t GameControls_GetAxis  = 0x4386f0; // thiscall(ctrls, String*) -> float (ST0)
+	constexpr uintptr_t MT_Seed               = 0x404b50; // cdecl(uint)
+	constexpr uintptr_t GameClock_Reset       = 0x42c1a0; // thiscall(clock)
+	constexpr uintptr_t SoundPlay_RandCall    = 0x4a0d21; // call MT_GenFloat01 inside SoundSystem_Play
+	constexpr uintptr_t MT_GenFloat01         = 0x404ac0;
+
+	constexpr uintptr_t pGame        = 0x503a78; // TGame*; +0x30 = current player
+	constexpr uintptr_t GameClock    = 0x502ab8;
+	constexpr uintptr_t ClockElapsed = 0x502afc; // int ms
+	constexpr uintptr_t FrameDt      = 0x502b04; // float s
+	constexpr uintptr_t MT_State     = 0x501a28; // uint32[624]
+	constexpr uintptr_t MT_Left      = 0x4ff370; // int
+
+	constexpr uintptr_t Player_Pos   = 0x4c;     // vec3 (to be confirmed)
+	constexpr uintptr_t Player_Pitch = 0x3430;   // float degrees
+	constexpr uintptr_t Player_Yaw   = 0x3434;   // float degrees
+
+	constexpr uintptr_t Genesis_holdrand_rva = 0xaabdc;
+}
+
+// ---------------------------------------------------------------------------
+// util.cpp: log, config, IAT patching, paths
+// ---------------------------------------------------------------------------
+void Log(const char* fmt, ...);
+std::wstring GameDir();                 // folder of the exe, with trailing backslash
+std::string  GameDirA();
+std::string  ResolvePath(const std::string& p); // relative -> game dir
+bool PatchIAT(HMODULE module, const char* dll, const char* func, void* hook, void** orig);
+void WriteCall(uintptr_t at, void* target);
+
+struct Config {
+	std::string script = "tas\\run.fdnytas";
+	std::string recordFile = "tas\\recording.fdnytas";
+	std::string recordFrametime = "0.017";
+	unsigned recordSeed = 0;      // 0 = derive from the clock
+	bool overlay = true;
+	bool stateLog = true;
+	bool titleStatus = true;
+	int vkPause = VK_F5, vkAdvance = VK_F6, vkResume = VK_F7, vkFastForward = VK_F8;
+	int vkPlay = VK_F9, vkRecord = VK_F11;
+};
+extern Config g_cfg;
+void LoadConfig();
+
+// ---------------------------------------------------------------------------
+// clock.cpp: virtual clock
+// ---------------------------------------------------------------------------
+namespace vclock {
+	void InstallIATHooks();               // exe, Genesis.dll, D3DDrv.dll
+	void Activate(uint32_t startMs);      // switch game modules to virtual time
+	void Deactivate();
+	bool Active();
+	void Advance(double seconds);         // with ms rounding accumulator
+	uint32_t NowMs();
+	void SetFastForward(bool ff);
+}
+
+// ---------------------------------------------------------------------------
+// game.cpp: game hooks, input injection, overlay, hotkeys
+// ---------------------------------------------------------------------------
+enum class Mode { NONE, PLAYBACK, RECORDING };
+
+// Everything the TAS supplies to the game for one frame.
+struct FrameInput {
+	std::unordered_set<std::string> held;     // GameControls_IsDown names
+	std::unordered_set<std::string> pressed;  // GameControls_WasPressed names (explicit)
+	std::unordered_map<std::string, float> axes; // GameControls_GetAxis names other than STEER_*
+	bool yawPresent = false, pitchPresent = false;
+	float yaw = 0, pitch = 0;
+	struct Msg { UINT msg; WPARAM wp; LPARAM lp; };
+	std::vector<Msg> messages;                // window messages injected before the frame
+};
+
+namespace game {
+	void InstallHooks();
+	void OnDirectInputCreated(void* di);
+	void* Player();                          // nullptr in menus
+	HWND Window();
+	uint32_t FrameCount();
+	Mode CurrentMode();
+	void SeedRNG(unsigned gameSeed, int64_t engineSeed);
+	void ResetGameClock();
+	void Relaunch(Mode mode, const std::string& file);
+	void SetStatus(const std::string& s);   // extra overlay line
+}
+
+// ---------------------------------------------------------------------------
+// tas.cpp: playback (ported from BunnymodXT HwDLL), recorder.cpp, statelog.cpp
+// ---------------------------------------------------------------------------
+namespace tas {
+	bool Load(const std::string& path, std::string& err);
+	void SetStartFramebulk(size_t n); // resume after a reset frame
+	void Start();                // called at the first engine frame of the session
+	std::string ScriptPath();
+	bool Running();
+	bool NextFrame(FrameInput& out, double& frametime); // false = script finished
+	size_t CurrentFramebulk();
+	size_t TotalFramebulks();
+	unsigned CurrentRepeat();
+	bool PauseRequested();       // a `pause` command was hit this frame
+	std::string DemoName();
+	unsigned GameSeed();
+	int64_t EngineSeed();
+	std::string Frametime0();
+}
+
+namespace recorder {
+	void Start(const std::string& path, const std::string& frametime, unsigned seed, int64_t engineSeed);
+	bool Active();
+	void BeginFrame();                         // clear the per-frame capture
+	void OnIsDown(const std::string& name, bool v);
+	void OnWasPressed(const std::string& name, bool v);
+	void OnAxis(const std::string& name, float v, float base, bool basePresent);
+	void OnMessage(UINT msg, WPARAM wp, LPARAM lp);
+	void EndFrame();
+	void Stop();                               // write the file
+	size_t Frames();
+}
+
+namespace statelog {
+	void Open(const std::string& path);
+	void Frame(uint32_t frame);
+	void Close();
+}
+
+// Key name <-> virtual-key mapping (used by ini hotkeys and the `key` commands).
+int VKFromName(const std::string& name);
+std::string NameFromVK(int vk);

@@ -1,0 +1,359 @@
+// Script playback. The framebulk executor is a port of BunnymodXT's
+// HwDLL::StartTASPlayback / ResetTASPlaybackState / InsertCommands
+// (BunnymodXT/modules/HwDLL.cpp, MIT, Ivan Molodetskikh): the same
+// currentFramebulk / currentRepeat stepping and special-frame handling, with
+// HLStrafe, strafing, prediction, demos and IPC removed. Instead of console
+// commands, each movement frame becomes a FrameInput for the game hooks.
+#include "fdnytas.hpp"
+#include <hltas.hpp>
+#include <sstream>
+#include <cmath>
+#include <algorithm>
+
+namespace tas {
+
+static HLTAS::Input input;
+static std::string scriptPath;
+static bool runningFrames;
+static size_t currentFramebulk, totalFramebulks;
+static unsigned currentRepeat;
+static std::string demoName, saveName, frametime0ms, loadCommand;
+static unsigned sharedSeed;
+static int64_t nonSharedSeed;
+static bool pauseRequested;
+static size_t startFramebulk;
+
+// "change" special frames (hlstrafe semantics: linear over the given time).
+static float changeYawFinal, changeYawOver, changePitchFinal, changePitchOver;
+static bool haveYaw, havePitch;  // last commanded view angles
+static float lastYaw, lastPitch;
+static int mouseX = 320, mouseY = 240;
+
+static double NormalizeDeg(double a)
+{
+	a = std::fmod(a, 360.0);
+	if (a >= 180.0) a -= 360.0;
+	else if (a < -180.0) a += 360.0;
+	return a;
+}
+
+static void ResetTASPlaybackState()
+{
+	runningFrames = false;
+	currentFramebulk = 0;
+	currentRepeat = 0;
+	demoName.clear();
+	saveName.clear();
+	frametime0ms.clear();
+	loadCommand.clear();
+	sharedSeed = 0;
+	nonSharedSeed = 0;
+	pauseRequested = false;
+	changeYawOver = changePitchOver = 0;
+	haveYaw = havePitch = false;
+	mouseX = 320;
+	mouseY = 240;
+}
+
+// ---------------------------------------------------------------------------
+// Field 8 (commands): fdnytas's own command set, ';'-separated.
+// ---------------------------------------------------------------------------
+static const char* ToolControl(const std::string& t)
+{
+	if (t == "axe") return "SELECT_AXE";
+	if (t == "ext" || t == "extinguisher") return "SELECT_EXT";
+	if (t == "hose") return "SELECT_HOSE";
+	if (t == "goggles") return "SELECT_GOGGLES";
+	return nullptr;
+}
+
+static LPARAM KeyLParam(int vk, bool up)
+{
+	LPARAM lp = 1 | (MapVirtualKeyA(vk, MAPVK_VK_TO_VSC) << 16);
+	if (up)
+		lp |= 0xC0000000;
+	return lp;
+}
+
+static bool Button(const std::string& b, UINT& down, UINT& up, WPARAM& mk)
+{
+	if (b == "l" || b == "left") { down = WM_LBUTTONDOWN; up = WM_LBUTTONUP; mk = MK_LBUTTON; return true; }
+	if (b == "r" || b == "right") { down = WM_RBUTTONDOWN; up = WM_RBUTTONUP; mk = MK_RBUTTON; return true; }
+	if (b == "m" || b == "middle") { down = WM_MBUTTONDOWN; up = WM_MBUTTONUP; mk = MK_MBUTTON; return true; }
+	return false;
+}
+
+// Returns an error message, or "" if the command list is valid. With out == nullptr
+// it only validates.
+static std::string RunCommands(const std::string& commands, FrameInput* out)
+{
+	std::stringstream all(commands);
+	std::string cmd;
+	while (std::getline(all, cmd, ';')) {
+		std::istringstream ss(cmd);
+		std::string op;
+		if (!(ss >> op))
+			continue;
+		std::string a, b;
+		auto pos = MAKELPARAM(mouseX, mouseY);
+		if (op == "tool") {
+			ss >> a;
+			auto c = ToolControl(a);
+			if (!c) return "unknown tool '" + a + "'";
+			if (out) out->pressed.insert(c);
+		} else if (op == "hold" || op == "press" || op == "nopress") {
+			if (!(ss >> a)) return op + " needs a control name";
+			if (!out) continue;
+			if (op == "hold") out->held.insert(a);
+			else if (op == "press") out->pressed.insert(a);
+			else out->pressed.insert("!" + a);
+		} else if (op == "axis") {
+			float v;
+			if (!(ss >> a >> v)) return "axis needs a control name and a value";
+			if (out) out->axes[a] = v;
+		} else if (op == "key" || op == "kdown" || op == "kup") {
+			ss >> a;
+			int vk = VKFromName(a);
+			if (!vk) return "unknown key '" + a + "'";
+			if (!out) continue;
+			if (op != "kup")
+				out->messages.push_back({WM_KEYDOWN, (WPARAM)vk, KeyLParam(vk, false)});
+			if (op == "key") {
+				UINT ch = MapVirtualKeyA(vk, MAPVK_VK_TO_CHAR);
+				if (ch >= 0x20 && ch < 0x7f)
+					out->messages.push_back({WM_CHAR, (WPARAM)tolower(ch), KeyLParam(vk, false)});
+				else if (vk == VK_RETURN || vk == VK_BACK || vk == VK_ESCAPE || vk == VK_TAB)
+					out->messages.push_back({WM_CHAR, (WPARAM)ch, KeyLParam(vk, false)});
+			}
+			if (op != "kdown")
+				out->messages.push_back({WM_KEYUP, (WPARAM)vk, KeyLParam(vk, true)});
+		} else if (op == "char") {
+			unsigned c;
+			if (!(ss >> c)) return "char needs a character code";
+			if (out) out->messages.push_back({WM_CHAR, (WPARAM)c, 1});
+		} else if (op == "mouse") {
+			int x, y;
+			if (!(ss >> x >> y)) return "mouse needs x and y";
+			if (!out) continue;
+			mouseX = x;
+			mouseY = y;
+			out->messages.push_back({WM_MOUSEMOVE, 0, MAKELPARAM(x, y)});
+		} else if (op == "click" || op == "mdown" || op == "mup") {
+			ss >> a;
+			UINT down, up;
+			WPARAM mk;
+			if (!Button(a, down, up, mk)) return "unknown mouse button '" + a + "'";
+			if (!out) continue;
+			if (op != "mup") out->messages.push_back({down, mk, pos});
+			if (op != "mdown") out->messages.push_back({up, 0, pos});
+		} else if (op == "wheel") {
+			int n;
+			if (!(ss >> n)) return "wheel needs a number of notches";
+			if (out) out->messages.push_back({WM_MOUSEWHEEL, MAKEWPARAM(0, (short)(n * WHEEL_DELTA)), pos});
+		} else if (op == "pause") {
+			if (out) pauseRequested = true;
+		} else {
+			return "unknown command '" + op + "'";
+		}
+	}
+	return "";
+}
+
+// ---------------------------------------------------------------------------
+
+bool Load(const std::string& path, std::string& err)
+{
+	ResetTASPlaybackState();
+	input.Clear();
+	scriptPath = ResolvePath(path);
+	auto e = input.Open(scriptPath);
+	if (e.Code != HLTAS::ErrorCode::OK) {
+		err = HLTAS::GetErrorMessage(e);
+		if (!input.GetErrorMessage().empty())
+			err += ": " + input.GetErrorMessage();
+		if (e.LineNumber)
+			err += " (line " + std::to_string(e.LineNumber) + ")";
+		return false;
+	}
+
+	// StartTASPlayback: properties.
+	for (auto& prop : input.GetProperties()) {
+		if (prop.first == "demo")
+			demoName = prop.second;
+		else if (prop.first == "save")
+			saveName = prop.second;
+		else if (prop.first == "seed") {
+			std::istringstream ss(prop.second);
+			ss >> sharedSeed >> nonSharedSeed;
+		} else if (prop.first == "frametime0ms")
+			frametime0ms = prop.second;
+		else if (prop.first == "load_command")
+			loadCommand = prop.second;
+	}
+
+	if (!loadCommand.empty() && loadCommand != "menu") {
+		err = "load_command '" + loadCommand + "' is not supported (use: menu)";
+		return false;
+	}
+
+	// Check the frames once, so mistakes show up before playback starts.
+	unsigned warnings = 0;
+	for (size_t i = 0; i < input.GetFrames().size(); ++i) {
+		auto& f = input.GetFrames()[i];
+		if (!f.IsMovement())
+			continue;
+		auto bad = RunCommands(f.Commands, nullptr);
+		if (!bad.empty()) {
+			err = "framebulk " + std::to_string(i + 1) + ": " + bad;
+			return false;
+		}
+		if ((f.Strafe || f.Lgagst || f.Autojump || f.Ducktap || f.Jumpbug || f.Dbc || f.Dbg || f.Dwj
+				|| f.Up || f.Down || f.Attack2 || f.Reload) && warnings++ < 10)
+			Log("Warning: framebulk %u uses fields FDNY has no use for (autofuncs, u/d, 2, r); they are ignored", (unsigned)i + 1);
+		double ft = atof(f.Frametime.c_str());
+		if ((ft < 0.017 - 1e-9 || ft > 0.1 + 1e-9) && warnings++ < 10)
+			Log("Warning: framebulk %u frametime %s is outside 0.017..0.1; the game's frame cap/clamp will change it",
+				(unsigned)i + 1, f.Frametime.c_str());
+	}
+
+	totalFramebulks = input.GetFrames().size();
+	Log("Loaded %s: %u framebulks, seed %u %lld, load_command '%s'", scriptPath.c_str(),
+		(unsigned)totalFramebulks, sharedSeed, (long long)nonSharedSeed, loadCommand.c_str());
+	return true;
+}
+
+void SetStartFramebulk(size_t n) { startFramebulk = n; }
+
+void Start()
+{
+	runningFrames = !input.GetFrames().empty();
+	currentFramebulk = std::min(startFramebulk, totalFramebulks);
+	currentRepeat = 0;
+	startFramebulk = 0;
+}
+
+bool Running() { return runningFrames; }
+size_t CurrentFramebulk() { return currentFramebulk; }
+size_t TotalFramebulks() { return totalFramebulks; }
+unsigned CurrentRepeat() { return currentRepeat; }
+bool PauseRequested() { return pauseRequested; }
+std::string DemoName() { return demoName; }
+unsigned GameSeed() { return sharedSeed; }
+int64_t EngineSeed() { return nonSharedSeed; }
+std::string Frametime0() { return frametime0ms; }
+std::string ScriptPath() { return scriptPath; }
+
+static float CurrentAngle(uintptr_t off, bool have, float last)
+{
+	if (have)
+		return last;
+	auto p = reinterpret_cast<uint8_t*>(game::Player());
+	return p ? *reinterpret_cast<float*>(p + off) : 0.f;
+}
+
+// InsertCommands: run special frames until the next movement frame, and turn
+// that frame into game input.
+bool NextFrame(FrameInput& out, double& frametime)
+{
+	pauseRequested = false;
+	if (!runningFrames)
+		return false;
+
+	while (currentFramebulk < totalFramebulks) {
+		auto& f = input.GetFrame(currentFramebulk);
+		// Movement frame.
+		if (currentRepeat || f.IsMovement()) {
+			frametime = atof(f.Frametime.c_str());
+
+			if (f.Forward) out.held.insert("MOVE_FORWARD");
+			if (f.Left) out.held.insert("MOVE_LEFT");
+			if (f.Right) out.held.insert("MOVE_RIGHT");
+			if (f.Back) out.held.insert("MOVE_BACKWARD");
+			if (f.Jump) out.held.insert("JUMP");
+			if (f.Duck) out.held.insert("CROUCH");
+			if (f.Use) out.held.insert("USE");
+			if (f.Attack1) out.held.insert("ACTION");
+
+			bool yawSet = false, pitchSet = false;
+			if (f.HasYaw()) {
+				yawSet = true;
+				lastYaw = static_cast<float>(f.GetYaw());
+				haveYaw = true;
+				changeYawOver = 0;
+			} else if (changeYawOver > 0) {
+				float yaw = static_cast<float>(NormalizeDeg(CurrentAngle(addr::Player_Yaw, haveYaw, lastYaw)));
+				float target = static_cast<float>(NormalizeDeg(changeYawFinal));
+				float diff = static_cast<float>(NormalizeDeg(target - yaw));
+				float rate = diff / changeYawOver;
+				changeYawOver = std::max(0.f, changeYawOver - static_cast<float>(frametime));
+				lastYaw = changeYawOver == 0 ? changeYawFinal : yaw + static_cast<float>(frametime) * rate;
+				haveYaw = yawSet = true;
+			}
+			if (f.PitchPresent) {
+				pitchSet = true;
+				lastPitch = static_cast<float>(f.GetPitch());
+				havePitch = true;
+				changePitchOver = 0;
+			} else if (changePitchOver > 0) {
+				float pitch = CurrentAngle(addr::Player_Pitch, havePitch, lastPitch);
+				float rate = (changePitchFinal - pitch) / changePitchOver;
+				changePitchOver = std::max(0.f, changePitchOver - static_cast<float>(frametime));
+				lastPitch = changePitchOver == 0 ? changePitchFinal : pitch + static_cast<float>(frametime) * rate;
+				havePitch = pitchSet = true;
+			}
+			// The view is only turned on frames that set an angle (or are inside a change).
+			out.yawPresent = yawSet;
+			out.yaw = lastYaw;
+			out.pitchPresent = pitchSet;
+			out.pitch = lastPitch;
+
+			// Commands run once per framebulk, on its first frame (like BXT's
+			// console commands).
+			if (currentRepeat == 0)
+				RunCommands(f.Commands, &out);
+
+			if (++currentRepeat >= f.GetRepeats()) {
+				currentRepeat = 0;
+				currentFramebulk++;
+			}
+			return true;
+		} else if (!f.SaveName.empty()) { // Saveload frame.
+			Log("framebulk %u: save/load frames are not supported (FDNY saves are profiles); skipped",
+				(unsigned)currentFramebulk + 1);
+		} else if (f.SeedPresent) { // Seeds frame.
+			sharedSeed = f.GetSeed();
+			game::SeedRNG(sharedSeed, nonSharedSeed);
+			Log("frame %u: game RNG reseeded with %u", game::FrameCount(), sharedSeed);
+		} else if (f.ResetFrame) { // Reset frame: restart the game, carry on after this line.
+			char env[64];
+			snprintf(env, sizeof(env), "%u,%lld", (unsigned)currentFramebulk + 1, (long long)f.GetResetNonSharedRNGSeed());
+			SetEnvironmentVariableA("FDNYTAS_RESUME", env);
+			game::Relaunch(Mode::PLAYBACK, scriptPath);
+			return false;
+		} else if (f.ChangePresent) {
+			switch (f.GetChangeTarget()) {
+			case HLTAS::ChangeTarget::YAW:
+				changeYawFinal = f.GetChangeFinalValue();
+				changeYawOver = f.GetChangeOver();
+				break;
+			case HLTAS::ChangeTarget::PITCH:
+				changePitchFinal = f.GetChangeFinalValue();
+				changePitchOver = f.GetChangeOver();
+				break;
+			default:
+				Log("framebulk %u: only 'change yaw' and 'change pitch' are supported", (unsigned)currentFramebulk + 1);
+				break;
+			}
+		}
+		// Buttons, lgagstminspeed, strafing algorithm and override frames only
+		// matter to HLStrafe: skipped.
+
+		currentFramebulk++;
+	}
+
+	// Ran through all frames.
+	runningFrames = false;
+	return false;
+}
+
+} // namespace tas

@@ -1,0 +1,3 @@
+# fdnytas: link the Rust bridge against the static CRT, matching the /MT C++ build.
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

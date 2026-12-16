@@ -1,0 +1,281 @@
+// Recorder: captures what the game read each frame (GameControls answers, view
+// turn, window messages) and writes it as an .fdnytas script with HLTAS::Input.
+#include "fdnytas.hpp"
+#include <hltas.hpp>
+#include <wincrypt.h>
+#include <map>
+#include <sstream>
+#include <cstdio>
+
+namespace recorder {
+
+static bool s_active;
+static std::string s_path, s_frametime;
+static HLTAS::Input s_out;
+static HLTAS::Frame s_pending;      // framebulk being extended
+static bool s_havePending;
+static size_t s_frames;
+static std::string s_header;        // comments for the first framebulk
+
+// Per-frame capture.
+static std::map<std::string, bool> s_isDown, s_wasPressed;
+static std::map<std::string, float> s_axes;
+static bool s_yawSet, s_pitchSet;
+static float s_yaw, s_pitch;
+static std::vector<std::string> s_cmds;
+static std::map<std::string, bool> s_prevHeld;
+static int s_mouseX = -1, s_mouseY = -1, s_pendX = -1, s_pendY = -1;
+
+static std::string Sha1(const std::string& path)
+{
+	std::string out = "?";
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f)
+		return out;
+	HCRYPTPROV prov;
+	HCRYPTHASH hash;
+	if (CryptAcquireContextA(&prov, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) {
+		if (CryptCreateHash(prov, CALG_SHA1, 0, 0, &hash)) {
+			uint8_t buf[65536];
+			size_t n;
+			while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+				CryptHashData(hash, buf, (DWORD)n, 0);
+			BYTE digest[20];
+			DWORD len = sizeof(digest);
+			if (CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0)) {
+				out.clear();
+				char hex[3];
+				for (DWORD i = 0; i < len; ++i) {
+					sprintf(hex, "%02x", digest[i]);
+					out += hex;
+				}
+			}
+			CryptDestroyHash(hash);
+		}
+		CryptReleaseContext(prov, 0);
+	}
+	fclose(f);
+	return out;
+}
+
+static unsigned BumpRerecords()
+{
+	auto ini = GameDirA() + "fdnytas.ini";
+	unsigned n = GetPrivateProfileIntA("stats", "Rerecords", 0, ini.c_str()) + 1;
+	WritePrivateProfileStringA("stats", "Rerecords", std::to_string(n).c_str(), ini.c_str());
+	return n;
+}
+
+static void FlushPending()
+{
+	if (s_havePending) {
+		s_out.PushFrame(s_pending);
+		s_havePending = false;
+	}
+}
+
+void Start(const std::string& path, const std::string& frametime, unsigned seed, int64_t engineSeed)
+{
+	s_path = path;
+	s_frametime = frametime;
+	s_out.Clear();
+	s_out.SetProperty("seed", std::to_string(seed) + " " + std::to_string(engineSeed));
+	s_out.SetProperty("load_command", "menu");
+	s_havePending = false;
+	s_frames = 0;
+	s_prevHeld.clear();
+	s_mouseX = s_mouseY = s_pendX = s_pendY = -1;
+
+	char exe[MAX_PATH];
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	char date[64];
+	sprintf(date, "%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+	s_header = std::string(" Recorded with fdnytas " FDNYTAS_VERSION " on ") + date
+		+ "\n exe_sha1 " + Sha1(exe)
+		+ "\n genesis_sha1 " + Sha1(GameDirA() + "Genesis.dll")
+		+ "\n rerecords " + std::to_string(BumpRerecords());
+	s_active = true;
+	BeginFrame();
+}
+
+bool Active() { return s_active; }
+size_t Frames() { return s_frames; }
+
+void BeginFrame()
+{
+	s_isDown.clear();
+	s_wasPressed.clear();
+	s_axes.clear();
+	s_yawSet = s_pitchSet = false;
+	// Window messages arrive between frames, so s_cmds is not cleared here: they
+	// belong to the frame that follows them.
+}
+
+void OnIsDown(const std::string& name, bool v)
+{
+	s_isDown[name] = s_isDown[name] || v;
+}
+
+void OnWasPressed(const std::string& name, bool v)
+{
+	s_wasPressed[name] = s_wasPressed[name] || v;
+}
+
+void OnAxis(const std::string& name, float v, float base, bool basePresent)
+{
+	if (name == "STEER_YAW" || name == "STEER_PITCH") {
+		bool& set = name == "STEER_YAW" ? s_yawSet : s_pitchSet;
+		float& out = name == "STEER_YAW" ? s_yaw : s_pitch;
+		// First query of the frame decides, like playback.
+		if (!set && basePresent && v != 0.f) {
+			set = true;
+			out = static_cast<float>(static_cast<double>(base) + v);
+		}
+		return;
+	}
+	if (!s_axes.count(name))
+		s_axes[name] = v;
+}
+
+static void FlushMouse()
+{
+	if (s_pendX >= 0 && (s_pendX != s_mouseX || s_pendY != s_mouseY)) {
+		s_cmds.push_back("mouse " + std::to_string(s_pendX) + " " + std::to_string(s_pendY));
+		s_mouseX = s_pendX;
+		s_mouseY = s_pendY;
+	}
+}
+
+void OnMessage(UINT msg, WPARAM wp, LPARAM lp)
+{
+	if (!s_active)
+		return;
+	int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+	switch (msg) {
+	case WM_MOUSEMOVE:
+		s_pendX = x;
+		s_pendY = y;
+		return;
+	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mdown l"); return;
+	case WM_LBUTTONUP: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mup l"); return;
+	case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mdown r"); return;
+	case WM_RBUTTONUP: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mup r"); return;
+	case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mdown m"); return;
+	case WM_MBUTTONUP: s_pendX = x; s_pendY = y; FlushMouse(); s_cmds.push_back("mup m"); return;
+	case WM_MOUSEWHEEL: FlushMouse(); s_cmds.push_back("wheel " + std::to_string((short)HIWORD(wp) / WHEEL_DELTA)); return;
+	case WM_KEYDOWN: FlushMouse(); s_cmds.push_back("kdown " + NameFromVK((int)wp)); return;
+	case WM_KEYUP: FlushMouse(); s_cmds.push_back("kup " + NameFromVK((int)wp)); return;
+	case WM_CHAR: FlushMouse(); s_cmds.push_back("char " + std::to_string((unsigned)wp)); return;
+	default: return;
+	}
+}
+
+static const char* ToolName(const std::string& control)
+{
+	if (control == "SELECT_AXE") return "axe";
+	if (control == "SELECT_EXT") return "ext";
+	if (control == "SELECT_HOSE") return "hose";
+	if (control == "SELECT_GOGGLES") return "goggles";
+	return nullptr;
+}
+
+void EndFrame()
+{
+	if (!s_active)
+		return;
+	FlushMouse();
+
+	HLTAS::Frame f;
+	f.Frametime = s_frametime;
+	f.SetRepeats(1);
+	std::map<std::string, bool> held;
+	std::vector<std::string> cmds;
+	for (auto& kv : s_isDown) {
+		if (!kv.second)
+			continue;
+		held[kv.first] = true;
+		auto& n = kv.first;
+		if (n == "MOVE_FORWARD") f.Forward = true;
+		else if (n == "MOVE_LEFT") f.Left = true;
+		else if (n == "MOVE_RIGHT") f.Right = true;
+		else if (n == "MOVE_BACKWARD") f.Back = true;
+		else if (n == "JUMP") f.Jump = true;
+		else if (n == "CROUCH") f.Duck = true;
+		else if (n == "USE") f.Use = true;
+		else if (n == "ACTION") f.Attack1 = true;
+		else cmds.push_back("hold " + n);
+	}
+	// Playback derives a press from "held now, not held last frame"; write only
+	// the presses that rule gets wrong.
+	for (auto& kv : s_wasPressed) {
+		bool derived = held.count(kv.first) && !s_prevHeld.count(kv.first);
+		if (kv.second && !derived) {
+			if (auto tool = ToolName(kv.first))
+				cmds.push_back(std::string("tool ") + tool);
+			else
+				cmds.push_back("press " + kv.first);
+		} else if (!kv.second && derived) {
+			cmds.push_back("nopress " + kv.first);
+		}
+	}
+	for (auto& kv : s_axes)
+		if (kv.second != 0.f) {
+			char buf[64];
+			snprintf(buf, sizeof(buf), "axis %s %.9g", kv.first.c_str(), kv.second);
+			cmds.push_back(buf);
+		}
+	cmds.insert(cmds.begin(), s_cmds.begin(), s_cmds.end());
+	s_cmds.clear();
+	s_prevHeld = held;
+
+	if (s_yawSet)
+		f.SetYaw(s_yaw);
+	if (s_pitchSet) {
+		f.PitchPresent = true;
+		f.SetPitch(s_pitch);
+	}
+	for (size_t i = 0; i < cmds.size(); ++i)
+		f.Commands += (i ? ";" : "") + cmds[i];
+
+	if (s_frames == 0)
+		f.Comments = s_header;
+
+	// Merge into the current framebulk when this frame is the same apart from
+	// commands: a bulk's commands run on its first frame only, so a frame
+	// without commands can always extend it.
+	if (s_havePending && f.Commands.empty()) {
+		HLTAS::Frame same = f;
+		same.Commands = s_pending.Commands;
+		same.Comments = s_pending.Comments;
+		same.SetRepeats(s_pending.GetRepeats());
+		if (same.IsEqualToMovementFrame(s_pending)) {
+			s_pending.SetRepeats(s_pending.GetRepeats() + 1);
+			++s_frames;
+			BeginFrame();
+			return;
+		}
+	}
+	FlushPending();
+	s_pending = f;
+	s_havePending = true;
+	++s_frames;
+	BeginFrame();
+}
+
+void Stop()
+{
+	if (!s_active)
+		return;
+	s_active = false;
+	FlushPending();
+	CreateDirectoryA((GameDirA() + "tas").c_str(), nullptr);
+	auto e = s_out.Save(s_path);
+	if (e.Code == HLTAS::ErrorCode::OK)
+		Log("Recording saved: %s (%u frames, %u framebulks)", s_path.c_str(), (unsigned)s_frames, (unsigned)s_out.GetFrames().size());
+	else
+		Log("Could not save the recording to %s: %s", s_path.c_str(), HLTAS::GetErrorMessage(e).c_str());
+}
+
+} // namespace recorder
