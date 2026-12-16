@@ -73,6 +73,7 @@ struct Config {
 	bool stateLog = true;
 	bool titleStatus = true;
 	std::string recordLoad = "menu"; // load_command for recordings: menu, or load <profile set>
+	std::vector<std::string> recordStart; // [speedrun] commands written into a recording's first framebulk
 	bool zeroHeap = true;   // sessions zero new heap blocks (uninitialised game fields)
 	bool skipIntro = true;
 	bool windowed = false;        // turn the game's full-desktop popup into a normal window (with dgVoodoo windowed)
@@ -160,6 +161,11 @@ namespace recorder {
 	void EndFrame();
 	void Stop();                               // write the file
 	size_t Frames();
+}
+
+namespace speedrun {
+	bool SetRescueBot(bool enabled);
+	std::string SetSpawns(const std::string& map, const std::string& list); // error message or ""
 }
 
 namespace siminput {

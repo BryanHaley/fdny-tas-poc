@@ -185,6 +185,17 @@ static std::string RunCommands(const std::string& commands, FrameInput* out, boo
 			if (ev) ev->axes["MOUSE_WHEEL"] = static_cast<float>(n * WHEEL_DELTA);
 		} else if (op == "pause") {
 			if (ev) pauseRequested = true;
+		} else if (op == "rescuebot") {
+			int on;
+			if (!(ss >> on) || (on != 0 && on != 1)) return "rescuebot needs 0 or 1";
+			if (ev) speedrun::SetRescueBot(on != 0);
+		} else if (op == "spawns") {
+			std::string map, list;
+			if (!(ss >> map >> list)) return "spawns needs a map and a spot list (or off)";
+			if (ev) {
+				auto e = speedrun::SetSpawns(map, list);
+				if (!e.empty()) Log("%s", e.c_str());
+			}
 		} else if (IsGameVerb(op)) {
 			// The game's own console/script verbs (loadmap, difficulty, set, ...),
 			// like hltas field-8 console commands.
@@ -293,6 +304,25 @@ void Start()
 	currentFramebulk = std::min(startFramebulk, totalFramebulks);
 	currentRepeat = 0;
 	startFramebulk = 0;
+
+	// Category settings (rescuebot, spawns) in the first framebulk apply at once,
+	// before the start state is built, so they cover the first level too.
+	for (auto& f : input.GetFrames()) {
+		if (!f.IsMovement())
+			continue;
+		std::stringstream all(f.Commands);
+		std::string c;
+		while (std::getline(all, c, ';')) {
+			std::istringstream cs(c);
+			std::string op;
+			cs >> op;
+			if (op == "rescuebot" || op == "spawns") {
+				FrameInput scratch;
+				RunCommands(c, &scratch, true);
+			}
+		}
+		break;
+	}
 
 	menuSteps.clear();
 	menuStep = menuRepeat = waitedFrames = 0;

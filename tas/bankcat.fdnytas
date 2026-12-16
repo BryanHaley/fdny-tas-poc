@@ -1,0 +1,7 @@
+version 1
+seed 1234 5678
+load_command map bank
+demo bankcat
+frames
+----------|------|------|0.017|-|-|1|rescuebot 0;spawns bank 1,0,1,0,0,0
+----------|------|------|0.017|-|-|120

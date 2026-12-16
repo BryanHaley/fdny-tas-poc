@@ -145,6 +145,11 @@ static const char kDefaultIni[] =
 	"; Write a per-frame state hash log (tas\\<demo>.log or tas\\state.log).\r\n"
 	"StateLog=1\r\n"
 	"\r\n"
+	"[speedrun]\r\n"
+	"; Category settings for recordings (scripts set their own with the rescuebot/spawns commands).\r\n"
+	"; RescueBot=0 turns the RescueBot off. Spawns_<map>=s,s,... pins victim spawn spots (0 = origin, 1..N = alt spots, x = RNG).\r\n"
+	"RescueBot=1\r\n"
+	"\r\n"
 	"; Key names: A-Z, 0-9, F1-F12, ESCAPE, PAUSE, NUMPAD0-9, ... or 0x hex virtual-key codes.\r\n"
 	"[hotkeys]\r\n"
 	"Pause=F5\r\n"
@@ -167,6 +172,24 @@ void LoadConfig()
 	g_cfg.script = IniStr("fdnytas", "Script", g_cfg.script, path);
 	g_cfg.recordFile = IniStr("fdnytas", "RecordFile", g_cfg.recordFile, path);
 	g_cfg.recordFrametime = IniStr("fdnytas", "RecordFrametime", g_cfg.recordFrametime, path);
+	// [speedrun]: category settings a recording starts with (RescueBot=0, Spawns_<map>=s,s,...).
+	g_cfg.recordStart.clear();
+	if (GetPrivateProfileIntA("speedrun", "RescueBot", 1, path.c_str()) == 0)
+		g_cfg.recordStart.push_back("rescuebot 0");
+	{
+		char keys[4096] = {};
+		GetPrivateProfileStringA("speedrun", nullptr, "", keys, sizeof(keys), path.c_str());
+		for (const char* k = keys; *k; k += strlen(k) + 1) {
+			if (_strnicmp(k, "Spawns_", 7))
+				continue;
+			char v[256] = {};
+			GetPrivateProfileStringA("speedrun", k, "", v, sizeof(v), path.c_str());
+			std::string list = v;
+			list.erase(std::remove(list.begin(), list.end(), ' '), list.end());
+			if (!list.empty())
+				g_cfg.recordStart.push_back(std::string("spawns ") + (k + 7) + " " + list);
+		}
+	}
 	g_cfg.zeroHeap = GetPrivateProfileIntA("fdnytas", "ZeroHeap", 1, path.c_str()) != 0;
 	g_cfg.recordLoad = IniStr("fdnytas", "RecordLoad", g_cfg.recordLoad, path);
 	g_cfg.recordSeed = (unsigned)strtoul(IniStr("fdnytas", "RecordSeed", "0", path).c_str(), nullptr, 0);

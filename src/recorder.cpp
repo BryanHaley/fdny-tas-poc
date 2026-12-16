@@ -104,6 +104,16 @@ void Start(const std::string& path, const std::string& frametime, unsigned seed,
 		+ "\n genesis_sha1 " + Sha1(GameDirA() + "Genesis.dll")
 		+ "\n rerecords " + std::to_string(BumpRerecords());
 	s_active = true;
+	// The category settings this recording is made under, as commands on frame 0.
+	s_cmds.clear();
+	for (auto& c : g_cfg.recordStart) {
+		s_cmds.push_back(c);
+		std::istringstream ss(c);
+		std::string op, a, b;
+		ss >> op >> a >> b;
+		if (op == "rescuebot") speedrun::SetRescueBot(a != "0");
+		else if (op == "spawns") speedrun::SetSpawns(a, b);
+	}
 	BeginFrame();
 }
 
