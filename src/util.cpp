@@ -129,6 +129,8 @@ static const char kDefaultIni[] =
 	"RecordFile=tas\\recording.fdnytas\r\n"
 	"; Frametime used while recording (whole milliseconds, 0.017 to 0.1).\r\n"
 	"RecordFrametime=0.017\r\n"
+	"; Start state for recordings: menu (fresh profiles), or load <name> (profiles from tas\\profiles\\<name>\\).\r\n"
+	"RecordLoad=menu\r\n"
 	"; Game RNG seed used while recording (0 = pick one from the clock).\r\n"
 	"RecordSeed=0\r\n"
 	"; Draw the status text in the game, and show it in the window title.\r\n"
@@ -163,6 +165,7 @@ void LoadConfig()
 	g_cfg.script = IniStr("fdnytas", "Script", g_cfg.script, path);
 	g_cfg.recordFile = IniStr("fdnytas", "RecordFile", g_cfg.recordFile, path);
 	g_cfg.recordFrametime = IniStr("fdnytas", "RecordFrametime", g_cfg.recordFrametime, path);
+	g_cfg.recordLoad = IniStr("fdnytas", "RecordLoad", g_cfg.recordLoad, path);
 	g_cfg.recordSeed = (unsigned)strtoul(IniStr("fdnytas", "RecordSeed", "0", path).c_str(), nullptr, 0);
 	g_cfg.overlay = IniStr("fdnytas", "Overlay", "1", path) != "0";
 	g_cfg.titleStatus = IniStr("fdnytas", "TitleStatus", "1", path) != "0";

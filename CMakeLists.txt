@@ -43,6 +43,7 @@ add_library (fdnytas SHARED
 	src/tas.cpp
 	src/recorder.cpp
 	src/statelog.cpp
+	src/profiles.cpp
 	src/dinput8.def)
 target_link_options (fdnytas PRIVATE /MAP)
 set_target_properties (fdnytas PROPERTIES

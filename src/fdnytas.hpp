@@ -66,6 +66,7 @@ struct Config {
 	bool overlay = true;
 	bool stateLog = true;
 	bool titleStatus = true;
+	std::string recordLoad = "menu"; // load_command for recordings: menu, or load <profile set>
 	bool skipIntro = true;
 	bool windowed = false;        // turn the game's full-desktop popup into a normal window (with dgVoodoo windowed)
 	int vkPause = VK_F5, vkAdvance = VK_F6, vkResume = VK_F7, vkFastForward = VK_F8;
@@ -150,6 +151,12 @@ namespace recorder {
 	void EndFrame();
 	void Stop();                               // write the file
 	size_t Frames();
+}
+
+namespace profiles {
+	// Redirect Saves\ to a fresh per-session folder (filled from tas\profiles\<name>\
+	// for `load_command load <name>`). Call before the game reads its profiles.
+	bool Prepare(Mode mode, const std::string& file, std::string& loadName);
 }
 
 namespace statelog {

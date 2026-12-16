@@ -169,6 +169,8 @@ void StartSession(Mode mode, const std::string& file)
 		if (!tas::Load(file, err)) {
 			Log("Could not load %s: %s", file.c_str(), err.c_str());
 			game::SetStatus("Script error: " + err);
+			if (s_exitAtEnd)
+				TerminateProcess(GetCurrentProcess(), 2);
 			return;
 		}
 		seed = tas::GameSeed();
@@ -740,6 +742,11 @@ void InstallHooks()
 		s_pendingMode = !strcmp(mode, "play") ? Mode::PLAYBACK : !strcmp(mode, "record") ? Mode::RECORDING : Mode::NONE;
 		s_pendingFile = file;
 		Log("Pending session: %s %s", mode, file);
+		std::string loadName;
+		if (s_pendingMode != Mode::NONE && !profiles::Prepare(s_pendingMode, s_pendingFile, loadName)) {
+			Log("Profile set '%s' not found in tas\\profiles\\: session cancelled", loadName.c_str());
+			s_pendingMode = Mode::NONE;
+		}
 		char ex[8] = {};
 		s_exitAtEnd = GetEnvironmentVariableA("FDNYTAS_EXIT", ex, sizeof(ex)) && ex[0] == '1';
 		SetEnvironmentVariableA("FDNYTAS_MODE", nullptr);
