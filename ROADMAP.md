@@ -9,14 +9,22 @@ This roadmap covers a TAS-enabling `dinput8.dll` proxy for FDNY Firefighter (200
 - [x] Ghidra project `ghidra/fdny.gpr` with `FDNYFirefighter.exe`, `Genesis.dll`, `D3DDrv.dll` and `fmod.dll` analyzed. There are no PDBs, so there are no symbols beyond imports and exports.
 
 ## Phase 1: Reverse engineering
-- [ ] **Main loop:** where the frame delta (`dt`) is computed; the order of input, logic, then `geEngine_BeginFrame`/`EndFrame`.
-- [ ] **Time sources:** every caller of `timeGetTime`, `GetTickCount`, QPC/QPF and `GetSystemTimeAsFileTime` in the exe and Genesis.dll, and what each one drives.
-- [ ] **RNG:** the game's MT-style generator (seeded with 69069, near exe file offset 0x4952): its seed function, seed source and state location. Also Genesis.dll's CRT `rand`/holdrand and who calls it.
-- [ ] **Input:** `DirectInputProvider.cpp` and `GameControls.cpp`: how controls are bound and read (`GetDeviceState` or buffered `GetDeviceData`), how mouse look feeds `STEER_YAW`/`STEER_PITCH`, and where `GetAsyncKeyState` and window messages are used (menus?).
-- [ ] **Player state:** position and view yaw/pitch addresses, and the angle convention, for absolute yaw/pitch and the state hash.
-- [ ] **Game flow:** menu, then new game / difficulty, then level load. The save/load path (`Saves\`), and level-load points for `seed` special frames.
-- [ ] **Audio:** does game logic wait on fmod (`FSOUND_IsPlaying`, stream position)?
-- [ ] **Other non-determinism:** threads, uninitialized memory, file timestamps.
+- [x] **Main loop:** where the frame delta (`dt`) is computed; the order of input, logic, then `geEngine_BeginFrame`/`EndFrame`.
+- [x] **Time sources:** every caller of `timeGetTime`, `GetTickCount`, QPC/QPF and `GetSystemTimeAsFileTime` in the exe and Genesis.dll, and what each one drives.
+- [x] **RNG:** the game's MT-style generator (seeded with 69069, near exe file offset 0x4952): its seed function, seed source and state location. Also Genesis.dll's CRT `rand`/holdrand and who calls it.
+- [x] **Input:** `DirectInputProvider.cpp` and `GameControls.cpp`: how controls are bound and read (`GetDeviceState` or buffered `GetDeviceData`), how mouse look feeds `STEER_YAW`/`STEER_PITCH`, and where `GetAsyncKeyState` and window messages are used (menus?).
+- [x] **Player state** (position still to confirm at runtime, see RE_NOTES open items): position and view yaw/pitch addresses, and the angle convention, for absolute yaw/pitch and the state hash.
+- [x] **Game flow:** menu, then new game / difficulty, then level load. The save/load path (`Saves\`), and level-load points for `seed` special frames.
+- [x] **Audio:** does game logic wait on fmod (`FSOUND_IsPlaying`, stream position)?
+- [x] **Other non-determinism:** threads, uninitialized memory, file timestamps.
+
+Findings are in [RE_NOTES.md](RE_NOTES.md). The main design consequences:
+- **Frametime:** whole ms, from 0.017 to 0.1.
+- **Virtual clock:** switch on at the first engine frame, not at boot.
+- **Gameplay controls:** injected at the GameControls level.
+- **Menus:** driven by window messages.
+- **Sound:** the RNG call at `0x4a0d21` must be redirected to its own RNG.
+- **Saves:** they're profiles, not savestates.
 
 ## Phase 2: Proxy skeleton
 - [ ] Build the same way BXT does: CMake, VS 2022 (Win32), and Rust `i686-pc-windows-msvc` for hltas, plus a `build.bat` that deploys to `D:\Games\FDNY`. BXT's tree already builds this combination on this machine (`BunnymodXT\build`), and the Rust target is installed. MinGW and VS6 are dropped, because the hltas Rust library links against the MSVC runtime.
