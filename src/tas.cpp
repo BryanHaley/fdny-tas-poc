@@ -9,6 +9,7 @@
 #include <sstream>
 #include <cmath>
 #include <algorithm>
+#include <unordered_set>
 
 namespace tas {
 
@@ -27,7 +28,7 @@ static size_t startFramebulk;
 static float changeYawFinal, changeYawOver, changePitchFinal, changePitchOver;
 static bool haveYaw, havePitch;  // last commanded view angles
 static float lastYaw, lastPitch;
-static int mouseX = 320, mouseY = 240;
+static std::unordered_set<std::string> heldButtons; // mdown/mup state
 
 static double NormalizeDeg(double a)
 {
@@ -51,8 +52,7 @@ static void ResetTASPlaybackState()
 	pauseRequested = false;
 	changeYawOver = changePitchOver = 0;
 	haveYaw = havePitch = false;
-	mouseX = 320;
-	mouseY = 240;
+	heldButtons.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -75,18 +75,20 @@ static LPARAM KeyLParam(int vk, bool up)
 	return lp;
 }
 
-static bool Button(const std::string& b, UINT& down, UINT& up, WPARAM& mk)
+static const char* ButtonControl(const std::string& b)
 {
-	if (b == "l" || b == "left") { down = WM_LBUTTONDOWN; up = WM_LBUTTONUP; mk = MK_LBUTTON; return true; }
-	if (b == "r" || b == "right") { down = WM_RBUTTONDOWN; up = WM_RBUTTONUP; mk = MK_RBUTTON; return true; }
-	if (b == "m" || b == "middle") { down = WM_MBUTTONDOWN; up = WM_MBUTTONUP; mk = MK_MBUTTON; return true; }
-	return false;
+	if (b == "l" || b == "left") return "MOUSE_LB";
+	if (b == "r" || b == "right") return "MOUSE_RB";
+	if (b == "m" || b == "middle") return "MOUSE_MB";
+	return nullptr;
 }
 
 // Returns an error message, or "" if the command list is valid. With out == nullptr
-// it only validates.
-static std::string RunCommands(const std::string& commands, FrameInput* out)
+// it only validates. State commands (hold, axis) apply on every frame of a
+// framebulk; event commands only on its first frame (first == true).
+static std::string RunCommands(const std::string& commands, FrameInput* out, bool first = true)
 {
+	FrameInput* ev = first ? out : nullptr; // where event commands go
 	std::stringstream all(commands);
 	std::string cmd;
 	while (std::getline(all, cmd, ';')) {
@@ -94,19 +96,18 @@ static std::string RunCommands(const std::string& commands, FrameInput* out)
 		std::string op;
 		if (!(ss >> op))
 			continue;
-		std::string a, b;
-		auto pos = MAKELPARAM(mouseX, mouseY);
+		std::string a;
 		if (op == "tool") {
 			ss >> a;
 			auto c = ToolControl(a);
 			if (!c) return "unknown tool '" + a + "'";
-			if (out) out->pressed.insert(c);
-		} else if (op == "hold" || op == "press" || op == "nopress") {
+			if (ev) ev->pressed.insert(c);
+		} else if (op == "hold") {
+			if (!(ss >> a)) return "hold needs a control name";
+			if (out) out->held.insert(a);
+		} else if (op == "press" || op == "nopress") {
 			if (!(ss >> a)) return op + " needs a control name";
-			if (!out) continue;
-			if (op == "hold") out->held.insert(a);
-			else if (op == "press") out->pressed.insert(a);
-			else out->pressed.insert("!" + a);
+			if (ev) ev->pressed.insert(op == "press" ? a : "!" + a);
 		} else if (op == "axis") {
 			float v;
 			if (!(ss >> a >> v)) return "axis needs a control name and a value";
@@ -115,43 +116,40 @@ static std::string RunCommands(const std::string& commands, FrameInput* out)
 			ss >> a;
 			int vk = VKFromName(a);
 			if (!vk) return "unknown key '" + a + "'";
-			if (!out) continue;
+			if (!ev) continue;
 			if (op != "kup")
-				out->messages.push_back({WM_KEYDOWN, (WPARAM)vk, KeyLParam(vk, false)});
+				ev->messages.push_back({WM_KEYDOWN, (WPARAM)vk, KeyLParam(vk, false)});
 			if (op == "key") {
 				UINT ch = MapVirtualKeyA(vk, MAPVK_VK_TO_CHAR);
 				if (ch >= 0x20 && ch < 0x7f)
-					out->messages.push_back({WM_CHAR, (WPARAM)tolower(ch), KeyLParam(vk, false)});
+					ev->messages.push_back({WM_CHAR, (WPARAM)tolower(ch), KeyLParam(vk, false)});
 				else if (vk == VK_RETURN || vk == VK_BACK || vk == VK_ESCAPE || vk == VK_TAB)
-					out->messages.push_back({WM_CHAR, (WPARAM)ch, KeyLParam(vk, false)});
+					ev->messages.push_back({WM_CHAR, (WPARAM)ch, KeyLParam(vk, false)});
 			}
 			if (op != "kdown")
-				out->messages.push_back({WM_KEYUP, (WPARAM)vk, KeyLParam(vk, true)});
+				ev->messages.push_back({WM_KEYUP, (WPARAM)vk, KeyLParam(vk, true)});
 		} else if (op == "char") {
 			unsigned c;
 			if (!(ss >> c)) return "char needs a character code";
-			if (out) out->messages.push_back({WM_CHAR, (WPARAM)c, 1});
+			if (ev) ev->messages.push_back({WM_CHAR, (WPARAM)c, 1});
 		} else if (op == "mouse") {
 			int x, y;
 			if (!(ss >> x >> y)) return "mouse needs x and y";
-			if (!out) continue;
-			mouseX = x;
-			mouseY = y;
-			out->messages.push_back({WM_MOUSEMOVE, 0, MAKELPARAM(x, y)});
+			if (ev) { ev->mousePresent = true; ev->mouseX = x; ev->mouseY = y; }
 		} else if (op == "click" || op == "mdown" || op == "mup") {
 			ss >> a;
-			UINT down, up;
-			WPARAM mk;
-			if (!Button(a, down, up, mk)) return "unknown mouse button '" + a + "'";
-			if (!out) continue;
-			if (op != "mup") out->messages.push_back({down, mk, pos});
-			if (op != "mdown") out->messages.push_back({up, 0, pos});
+			auto c = ButtonControl(a);
+			if (!c) return "unknown mouse button '" + a + "'";
+			if (!ev) continue;
+			if (op == "click") ev->held.insert(c);  // down for this frame only
+			else if (op == "mdown") heldButtons.insert(c);
+			else heldButtons.erase(c);
 		} else if (op == "wheel") {
 			int n;
 			if (!(ss >> n)) return "wheel needs a number of notches";
-			if (out) out->messages.push_back({WM_MOUSEWHEEL, MAKEWPARAM(0, (short)(n * WHEEL_DELTA)), pos});
+			if (ev) ev->axes["MOUSE_WHEEL"] = static_cast<float>(n * WHEEL_DELTA);
 		} else if (op == "pause") {
-			if (out) pauseRequested = true;
+			if (ev) pauseRequested = true;
 		} else {
 			return "unknown command '" + op + "'";
 		}
@@ -307,10 +305,11 @@ bool NextFrame(FrameInput& out, double& frametime)
 			out.pitchPresent = pitchSet;
 			out.pitch = lastPitch;
 
-			// Commands run once per framebulk, on its first frame (like BXT's
-			// console commands).
-			if (currentRepeat == 0)
-				RunCommands(f.Commands, &out);
+			// Event commands run once per framebulk, on its first frame (like BXT's
+			// console commands); state commands on every frame.
+			RunCommands(f.Commands, &out, currentRepeat == 0);
+			for (auto& b : heldButtons)
+				out.held.insert(b);
 
 			if (++currentRepeat >= f.GetRepeats()) {
 				currentRepeat = 0;

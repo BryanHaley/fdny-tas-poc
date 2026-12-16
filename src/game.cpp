@@ -33,6 +33,7 @@ decltype(&::GetForegroundWindow) o_GetForegroundWindow;
 Mode s_mode = Mode::NONE;
 Mode s_pendingMode = Mode::NONE;
 std::string s_pendingFile;
+bool s_exitAtEnd;          // FDNYTAS_EXIT=1: quit when playback ends (test runs)
 bool s_lateHooksDone;
 HWND s_hwnd;
 uint32_t s_frame;           // frames run in this session
@@ -47,6 +48,9 @@ std::string s_status;
 DWORD s_statusUntil;
 
 FrameInput s_in;            // playback input for the current frame
+HANDLE s_mainThread;
+volatile DWORD s_lastFrameRealMs;
+volatile bool s_watchdogReported;
 std::unordered_set<std::string> s_prevHeld;
 bool s_yawCached, s_pitchCached;
 float s_yawDelta, s_pitchDelta;
@@ -92,8 +96,71 @@ void EndSession(const char* why)
 	game::SetStatus(why);
 }
 
+// Debug aid: if a session frame takes over 3 s of real time, log where the main
+// thread is (EIP and return addresses into the game) once.
+DWORD WINAPI Watchdog(void*)
+{
+	for (;;) {
+		Sleep(1000);
+		auto request = GameDirA() + "fdnytas.dumpstack";
+		bool requested = GetFileAttributesA(request.c_str()) != INVALID_FILE_ATTRIBUTES;
+		if (requested)
+			DeleteFileA(request.c_str());
+		if (!requested) {
+			if (s_mode == Mode::NONE || s_paused || s_watchdogReported || !s_mainThread)
+				continue;
+			if (GetTickCount() - s_lastFrameRealMs < 3000)
+				continue;
+			s_watchdogReported = true;
+		}
+		SuspendThread(s_mainThread);
+		CONTEXT c = {};
+		c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+		if (GetThreadContext(s_mainThread, &c)) {
+			std::string trace;
+			char buf[64];
+			auto describe = [&](uint32_t v) {
+				HMODULE m = nullptr;
+				char name[MAX_PATH] = "?";
+				if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &m)) {
+					GetModuleFileNameA(m, name, MAX_PATH);
+					sprintf(buf, " %s+%X", strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name, v - (uint32_t)m);
+				} else
+					sprintf(buf, " %08X", v);
+				return std::string(buf);
+			};
+			trace = "EIP" + describe(c.Eip) + "; frames:";
+			uint32_t ebp = c.Ebp;
+			for (int i = 0; i < 24 && ebp; ++i) {
+				uint32_t fr[2];
+				if (!ReadProcessMemory(GetCurrentProcess(), (void*)ebp, fr, 8, nullptr))
+					break;
+				trace += describe(fr[1]);
+				if (fr[0] <= ebp)
+					break;
+				ebp = fr[0];
+			}
+			trace += "; stack:";
+			auto sp = reinterpret_cast<uint32_t*>(c.Esp);
+			for (int i = 0; i < 256; ++i) {
+				uint32_t v;
+				if (!ReadProcessMemory(GetCurrentProcess(), sp + i, &v, 4, nullptr))
+					break;
+				HMODULE m;
+				if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &m))
+					trace += describe(v);
+				if (trace.size() > 900)
+					break;
+			}
+			Log("WATCHDOG: frame %u stuck. %s", s_frame, trace.c_str());
+		}
+		ResumeThread(s_mainThread);
+	}
+}
+
 void StartSession(Mode mode, const std::string& file)
 {
+	s_lastFrameRealMs = GetTickCount();
 	unsigned seed = 0;
 	int64_t engineSeed = 0;
 	std::string log;
@@ -266,6 +333,16 @@ SHORT WINAPI h_GetAsyncKeyState(int vk)
 	return GetAsyncKeyState(vk);
 }
 
+BOOL WINAPI h_PeekMessageA(MSG* msg, HWND wnd, UINT min, UINT max, UINT remove)
+{
+	BOOL r = PeekMessageA(msg, wnd, min, max, remove);
+	// Engine_MessageLoop checks for WM_ACTIVATEAPP(FALSE) itself, before dispatching,
+	// and then pauses the clock and blocks in GetMessage until focus returns.
+	if (r && s_mode != Mode::NONE && msg->message == WM_ACTIVATEAPP && !msg->wParam)
+		msg->message = WM_NULL;
+	return r;
+}
+
 HWND WINAPI h_GetForegroundWindow()
 {
 	// Keep the game convinced it has focus during a session.
@@ -279,6 +356,7 @@ void InstallLateHooks()
 	s_lateHooksDone = true;
 	vclock::InstallIATHooks();
 	PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "GetAsyncKeyState", (void*)h_GetAsyncKeyState, (void**)&o_GetAsyncKeyState);
+	PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "PeekMessageA", (void*)h_PeekMessageA, nullptr);
 	PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "GetForegroundWindow", (void*)h_GetForegroundWindow, (void**)&o_GetForegroundWindow);
 
 	if (auto genesis = GetModuleHandleA("Genesis.dll")) {
@@ -338,6 +416,10 @@ void __fastcall h_TickFrame(void* self, void* edx)
 		double ft = s_frametime;
 		if (!tas::NextFrame(s_in, ft)) {
 			EndSession("Playback finished");
+			if (s_exitAtEnd) {
+				Log("FDNYTAS_EXIT set: exiting");
+				TerminateProcess(GetCurrentProcess(), 0);
+			}
 			o_TickFrame(self, edx);
 			return;
 		}
@@ -361,6 +443,7 @@ void __fastcall h_TickFrame(void* self, void* edx)
 		recorder::EndFrame();
 	statelog::Frame(s_frame);
 	++s_frame;
+	s_lastFrameRealMs = GetTickCount();
 	if (pauseAfter)
 		s_paused = true;
 }
@@ -393,8 +476,18 @@ LRESULT CALLBACK h_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	return o_WndProc(hwnd, msg, wp, lp);
 }
 
+void NoteControl(const char* kind, const char* name)
+{
+	// Log each control name the first time the game asks for it (discovery aid).
+	static std::unordered_set<std::string> seen;
+	std::string key = std::string(kind) + ":" + name;
+	if (seen.insert(key).second)
+		Log("control query %s (frame %u, mode %d)", key.c_str(), s_frame, (int)s_mode);
+}
+
 bool __fastcall h_IsDown(void* self, void* edx, void* name)
 {
+	NoteControl("IsDown", ControlName(name));
 	if (s_mode == Mode::PLAYBACK)
 		return s_in.held.count(ControlName(name)) != 0;
 	bool v = o_IsDown(self, edx, name);
@@ -405,6 +498,7 @@ bool __fastcall h_IsDown(void* self, void* edx, void* name)
 
 bool __fastcall h_WasPressed(void* self, void* edx, void* name)
 {
+	NoteControl("WasPressed", ControlName(name));
 	if (s_mode == Mode::PLAYBACK) {
 		std::string n = ControlName(name);
 		if (s_in.pressed.count(n))
@@ -429,6 +523,7 @@ float ViewAngle(uintptr_t off, bool& present)
 float __fastcall h_GetAxis(void* self, void* edx, void* name)
 {
 	std::string n = ControlName(name);
+	NoteControl("GetAxis", n.c_str());
 	bool isYaw = n == "STEER_YAW", isPitch = n == "STEER_PITCH";
 	if (s_mode == Mode::PLAYBACK) {
 		// Absolute yaw/pitch: return whatever turn takes the view to the target.
@@ -445,6 +540,12 @@ float __fastcall h_GetAxis(void* self, void* edx, void* name)
 				delta = (want && present) ? Wrap180(target - base) : 0.f;
 			}
 			return delta;
+		}
+		// Menu cursor: move it from where it was to the scripted position.
+		if ((n == "MOUSE_X" || n == "MOUSE_Y") && s_in.mousePresent) {
+			int px, py;
+			if (game::UICursor(px, py))
+				return static_cast<float>(n == "MOUSE_X" ? s_in.mouseX - px : s_in.mouseY - py);
 		}
 		auto it = s_in.axes.find(n);
 		return it == s_in.axes.end() ? 0.f : it->second;
@@ -487,6 +588,57 @@ HRESULT __stdcall h_CreateDevice(void* self, const GUID& guid, void** out, void*
 	return hr;
 }
 
+// ---- Windowed=1: keep the game in a normal 640x480 window ----
+decltype(&::CreateWindowExA) o_CreateWindowExA;
+decltype(&::SetWindowPos) o_SetWindowPos;
+HWND s_gameWindow;
+const DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+RECT WindowRectFor640x480()
+{
+	RECT r = {0, 0, 640, 480};
+	AdjustWindowRect(&r, kWindowStyle, FALSE);
+	OffsetRect(&r, 100 - r.left, 100 - r.top);
+	return r;
+}
+
+HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h,
+	HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+	bool topLevel = !parent && !(style & WS_CHILD);
+	if (g_cfg.windowed && topLevel && !s_gameWindow) {
+		RECT r = WindowRectFor640x480();
+		ex &= ~WS_EX_TOPMOST;
+		style = kWindowStyle | (style & WS_VISIBLE);
+		x = r.left; y = r.top; w = r.right - r.left; h = r.bottom - r.top;
+	}
+	HWND wnd = o_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+	if (topLevel && !s_gameWindow) {
+		s_gameWindow = wnd;
+		Log("Game window created %p (%s)", wnd, g_cfg.windowed ? "windowed 640x480" : "as the game asked");
+	}
+	return wnd;
+}
+
+BOOL WINAPI h_SetWindowPos(HWND wnd, HWND after, int x, int y, int w, int h, UINT flags)
+{
+	// Only the game's own resize of its window (the D3D driver stretching it over
+	// the desktop) is changed. Calls from other threads (DXGI/dgVoodoo) pass through
+	// untouched: touching the window from them can deadlock against the main thread.
+	if (g_cfg.windowed && wnd && wnd == s_gameWindow && GetWindowThreadProcessId(wnd, nullptr) == GetCurrentThreadId()
+			&& !(flags & SWP_NOSIZE) && (w > 640 || h > 480)) {
+		RECT r = WindowRectFor640x480();
+		LONG style = GetWindowLongA(wnd, GWL_STYLE);
+		LONG want = (style & WS_VISIBLE) | kWindowStyle;
+		if (style != want)
+			SetWindowLongA(wnd, GWL_STYLE, want);
+		if (after == HWND_TOPMOST)
+			after = HWND_NOTOPMOST;
+		return o_SetWindowPos(wnd, after, r.left, r.top, r.right - r.left, r.bottom - r.top, (flags & ~SWP_NOMOVE) | SWP_FRAMECHANGED);
+	}
+	return o_SetWindowPos(wnd, after, x, y, w, h, flags);
+}
+
 template<typename T>
 void Hook(uintptr_t at, T detour, T* orig, const char* name)
 {
@@ -501,8 +653,59 @@ void Hook(uintptr_t at, T detour, T* orig, const char* name)
 // ---------------------------------------------------------------------------
 namespace game {
 
+LONG CALLBACK ExceptionLogger(EXCEPTION_POINTERS* e)
+{
+	static int count;
+	auto code = e->ExceptionRecord->ExceptionCode;
+	if (code < 0xC0000000 || code == 0xC0000096 /*priv*/ || count >= 5)
+		return EXCEPTION_CONTINUE_SEARCH;
+	++count;
+	auto c = e->ContextRecord;
+	std::string trace;
+	char buf[96];
+	auto describe = [&](uint32_t v) {
+		HMODULE m = nullptr;
+		char name[MAX_PATH] = "?";
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &m)) {
+			GetModuleFileNameA(m, name, MAX_PATH);
+			sprintf(buf, " %s+%X", strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name, v - (uint32_t)m);
+		} else
+			sprintf(buf, " %08X", v);
+		return std::string(buf);
+	};
+	uint32_t ebp = c->Ebp;
+	for (int i = 0; i < 16 && ebp; ++i) {
+		uint32_t fr[2];
+		if (!ReadProcessMemory(GetCurrentProcess(), (void*)ebp, fr, 8, nullptr))
+			break;
+		trace += describe(fr[1]);
+		if (fr[0] <= ebp)
+			break;
+		ebp = fr[0];
+	}
+	std::string stack;
+	auto sp = reinterpret_cast<uint32_t*>(c->Esp);
+	for (int i = 0; i < 64; ++i) {
+		uint32_t v;
+		if (!ReadProcessMemory(GetCurrentProcess(), sp + i, &v, 4, nullptr))
+			break;
+		HMODULE m;
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &m))
+			stack += describe(v);
+	}
+	Log("EXCEPTION %08lX at%s (frame %u) addr %08X eax=%08X ecx=%08X edx=%08X esi=%08X edi=%08X; frames:%s; stack:%s",
+		code, describe(c->Eip).c_str(), s_frame,
+		e->ExceptionRecord->NumberParameters > 1 ? (unsigned)e->ExceptionRecord->ExceptionInformation[1] : 0,
+		c->Eax, c->Ecx, c->Edx, c->Esi, c->Edi, trace.c_str(), stack.c_str());
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
 void InstallHooks()
 {
+	AddVectoredExceptionHandler(1, ExceptionLogger);
+	// DllMain runs on the game's main thread.
+	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_mainThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+	CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr));
 	QueryPerformanceFrequency(&s_qpf);
 	MH_Initialize();
 	Hook(addr::Engine_TickFrame, (TickFrame_t)h_TickFrame, &o_TickFrame, "Engine_TickFrame");
@@ -512,6 +715,22 @@ void InstallHooks()
 	Hook(addr::GameControls_WasPressed, (Control_t)h_WasPressed, &o_WasPressed, "GameControls_WasPressed");
 	Hook(addr::GameControls_GetAxis, (Axis_t)h_GetAxis, &o_GetAxis, "GameControls_GetAxis");
 	WriteCall(addr::SoundPlay_RandCall, (void*)AudioRandFloat);
+	if (g_cfg.skipIntro) {
+		// PlayMovie (0x485650) returns at once when this flag is set: no intro AVIs
+		// (their DirectShow full-screen playback changes the desktop resolution).
+		*reinterpret_cast<uint8_t*>(addr::MoviesDisabled) = 1;
+		Log("Intro movies skipped");
+	}
+	if (g_cfg.windowed) {
+		// CreateWindowExA is called by the exe; SetWindowPos by Drivers\D3DDrv.dll, which is
+		// loaded later, so hook the API itself.
+		PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "CreateWindowExA", (void*)h_CreateWindowExA, (void**)&o_CreateWindowExA);
+		if (!o_CreateWindowExA)
+			o_CreateWindowExA = CreateWindowExA;
+		auto swp = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("user32.dll"), "SetWindowPos"));
+		if (MH_CreateHook(swp, (void*)h_SetWindowPos, (void**)&o_SetWindowPos) == MH_OK)
+			MH_EnableHook(swp);
+	}
 	Log("Sound RNG call at %08X redirected", (unsigned)addr::SoundPlay_RandCall);
 
 	// A session requested by a relaunch (see Relaunch).
@@ -521,6 +740,8 @@ void InstallHooks()
 		s_pendingMode = !strcmp(mode, "play") ? Mode::PLAYBACK : !strcmp(mode, "record") ? Mode::RECORDING : Mode::NONE;
 		s_pendingFile = file;
 		Log("Pending session: %s %s", mode, file);
+		char ex[8] = {};
+		s_exitAtEnd = GetEnvironmentVariableA("FDNYTAS_EXIT", ex, sizeof(ex)) && ex[0] == '1';
 		SetEnvironmentVariableA("FDNYTAS_MODE", nullptr);
 		SetEnvironmentVariableA("FDNYTAS_FILE", nullptr);
 	}
@@ -540,7 +761,26 @@ void OnDirectInputCreated(void* di)
 void* Player()
 {
 	auto g = *reinterpret_cast<uint8_t**>(addr::pGame);
-	return g ? *reinterpret_cast<void**>(g + 0x30) : nullptr;
+	if (!g)
+		return nullptr;
+	auto p = *reinterpret_cast<uint8_t**>(g + 0x30);
+	// Outside a level this field holds other values: only trust a real TPlayer.
+	if (reinterpret_cast<uintptr_t>(p) < 0x10000)
+		return nullptr;
+	MEMORY_BASIC_INFORMATION mbi;
+	if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+		return nullptr;
+	return *reinterpret_cast<uint32_t*>(p) == addr::Player_vtable ? p : nullptr;
+}
+
+bool UICursor(int& x, int& y)
+{
+	auto ui = *reinterpret_cast<uint8_t**>(addr::pUI);
+	if (!ui)
+		return false;
+	x = *reinterpret_cast<int*>(ui + 0x290);
+	y = *reinterpret_cast<int*>(ui + 0x294);
+	return true;
 }
 
 HWND Window() { return s_hwnd; }

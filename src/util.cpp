@@ -134,6 +134,10 @@ static const char kDefaultIni[] =
 	"; Draw the status text in the game, and show it in the window title.\r\n"
 	"Overlay=1\r\n"
 	"TitleStatus=1\r\n"
+	"; Put the game in a normal 640x480 window (needs a windowed renderer such as dgVoodoo2 with FullScreenMode=false).\r\n"
+	"Windowed=1\r\n"
+	"; Skip the intro movies (they switch the desktop resolution).\r\n"
+	"SkipIntro=1\r\n"
 	"; Write a per-frame state hash log (tas\\<demo>.log or tas\\state.log).\r\n"
 	"StateLog=1\r\n"
 	"\r\n"
@@ -163,6 +167,8 @@ void LoadConfig()
 	g_cfg.overlay = IniStr("fdnytas", "Overlay", "1", path) != "0";
 	g_cfg.titleStatus = IniStr("fdnytas", "TitleStatus", "1", path) != "0";
 	g_cfg.stateLog = IniStr("fdnytas", "StateLog", "1", path) != "0";
+	g_cfg.skipIntro = IniStr("fdnytas", "SkipIntro", "1", path) != "0";
+	g_cfg.windowed = IniStr("fdnytas", "Windowed", "0", path) != "0";
 	g_cfg.vkPause = IniKey("Pause", g_cfg.vkPause, path);
 	g_cfg.vkAdvance = IniKey("FrameAdvance", g_cfg.vkAdvance, path);
 	g_cfg.vkResume = IniKey("Resume", g_cfg.vkResume, path);

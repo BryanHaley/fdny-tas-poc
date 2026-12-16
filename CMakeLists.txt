@@ -44,6 +44,7 @@ add_library (fdnytas SHARED
 	src/recorder.cpp
 	src/statelog.cpp
 	src/dinput8.def)
+target_link_options (fdnytas PRIVATE /MAP)
 set_target_properties (fdnytas PROPERTIES
 	OUTPUT_NAME dinput8
 	CXX_STANDARD 17

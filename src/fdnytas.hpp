@@ -31,6 +31,8 @@ namespace addr {
 	constexpr uintptr_t SoundPlay_RandCall    = 0x4a0d21; // call MT_GenFloat01 inside SoundSystem_Play
 	constexpr uintptr_t MT_GenFloat01         = 0x404ac0;
 
+	constexpr uintptr_t MoviesDisabled = 0x5030c4; // byte: PlayMovie 0x485650 returns at once
+	constexpr uintptr_t pUI = 0x502b18;          // menu/UI object: +0x288/+0x28c cursor x/y, +0x290/+0x294 previous
 	constexpr uintptr_t pGame        = 0x503a78; // TGame*; +0x30 = current player
 	constexpr uintptr_t GameClock    = 0x502ab8;
 	constexpr uintptr_t ClockElapsed = 0x502afc; // int ms
@@ -38,6 +40,7 @@ namespace addr {
 	constexpr uintptr_t MT_State     = 0x501a28; // uint32[624]
 	constexpr uintptr_t MT_Left      = 0x4ff370; // int
 
+	constexpr uint32_t  Player_vtable = 0x4e1c48;
 	constexpr uintptr_t Player_Pos   = 0x4c;     // vec3 (to be confirmed)
 	constexpr uintptr_t Player_Pitch = 0x3430;   // float degrees
 	constexpr uintptr_t Player_Yaw   = 0x3434;   // float degrees
@@ -63,6 +66,8 @@ struct Config {
 	bool overlay = true;
 	bool stateLog = true;
 	bool titleStatus = true;
+	bool skipIntro = true;
+	bool windowed = false;        // turn the game's full-desktop popup into a normal window (with dgVoodoo windowed)
 	int vkPause = VK_F5, vkAdvance = VK_F6, vkResume = VK_F7, vkFastForward = VK_F8;
 	int vkPlay = VK_F9, vkRecord = VK_F11;
 };
@@ -92,6 +97,8 @@ struct FrameInput {
 	std::unordered_set<std::string> held;     // GameControls_IsDown names
 	std::unordered_set<std::string> pressed;  // GameControls_WasPressed names (explicit)
 	std::unordered_map<std::string, float> axes; // GameControls_GetAxis names other than STEER_*
+	bool mousePresent = false;                // menu cursor target (UI coordinates)
+	int mouseX = 0, mouseY = 0;
 	bool yawPresent = false, pitchPresent = false;
 	float yaw = 0, pitch = 0;
 	struct Msg { UINT msg; WPARAM wp; LPARAM lp; };
@@ -101,7 +108,8 @@ struct FrameInput {
 namespace game {
 	void InstallHooks();
 	void OnDirectInputCreated(void* di);
-	void* Player();                          // nullptr in menus
+	void* Player();
+	bool UICursor(int& x, int& y);           // previous-frame menu cursor (false if no UI)                          // nullptr in menus
 	HWND Window();
 	uint32_t FrameCount();
 	Mode CurrentMode();
