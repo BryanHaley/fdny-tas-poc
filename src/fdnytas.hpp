@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#define FDNYTAS_VERSION "0.1.0"
+#define FDNYTAS_VERSION "0.2.0"
 
 // ---------------------------------------------------------------------------
 // Game addresses (FDNYFirefighter.exe v2.03, fixed image base 0x400000).
