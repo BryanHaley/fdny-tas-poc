@@ -673,15 +673,19 @@ HRESULT __stdcall h_CreateDevice(void* self, const GUID& guid, void** out, void*
 	return hr;
 }
 
-// ---- Windowed=1: keep the game in a normal 640x480 window ----
+// ---- Windowed=1: the game always runs at 1024x768 in a normal window ----
+// The video mode is fixed so every run, on every machine, renders the same way
+// (rendering draws from the game RNG). The desktop display mode is never changed.
+const int kVideoW = 1024, kVideoH = 768;
+const char kVideoMode[] = "1024x768";
 decltype(&::CreateWindowExA) o_CreateWindowExA;
 decltype(&::SetWindowPos) o_SetWindowPos;
 HWND s_gameWindow;
 const DWORD kWindowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
-RECT WindowRectFor640x480()
+RECT GameWindowRect()
 {
-	RECT r = {0, 0, 640, 480};
+	RECT r = {0, 0, kVideoW, kVideoH};
 	AdjustWindowRect(&r, kWindowStyle, FALSE);
 	OffsetRect(&r, 100 - r.left, 100 - r.top);
 	return r;
@@ -692,7 +696,7 @@ HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, in
 {
 	bool topLevel = !parent && !(style & WS_CHILD);
 	if (g_cfg.windowed && topLevel && !s_gameWindow) {
-		RECT r = WindowRectFor640x480();
+		RECT r = GameWindowRect();
 		ex &= ~WS_EX_TOPMOST;
 		style = kWindowStyle | (style & WS_VISIBLE);
 		x = r.left; y = r.top; w = r.right - r.left; h = r.bottom - r.top;
@@ -700,7 +704,7 @@ HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, in
 	HWND wnd = o_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
 	if (topLevel && !s_gameWindow) {
 		s_gameWindow = wnd;
-		Log("Game window created %p (%s)", wnd, g_cfg.windowed ? "windowed 640x480" : "as the game asked");
+		Log("Game window created %p (%s)", wnd, g_cfg.windowed ? "windowed 1024x768" : "as the game asked");
 	}
 	return wnd;
 }
@@ -711,8 +715,10 @@ BOOL WINAPI h_SetWindowPos(HWND wnd, HWND after, int x, int y, int w, int h, UIN
 	// the desktop) is changed. Calls from other threads (DXGI/dgVoodoo) pass through
 	// untouched: touching the window from them can deadlock against the main thread.
 	if (g_cfg.windowed && wnd && wnd == s_gameWindow && GetWindowThreadProcessId(wnd, nullptr) == GetCurrentThreadId()
-			&& !(flags & SWP_NOSIZE) && (w > 640 || h > 480)) {
-		RECT r = WindowRectFor640x480();
+			&& !(flags & SWP_NOSIZE)) {
+		RECT r = GameWindowRect();
+		if (w == r.right - r.left && h == r.bottom - r.top && !(flags & SWP_NOMOVE) && x == r.left && y == r.top)
+			return o_SetWindowPos(wnd, after, x, y, w, h, flags);
 		LONG style = GetWindowLongA(wnd, GWL_STYLE);
 		LONG want = (style & WS_VISIBLE) | kWindowStyle;
 		if (style != want)
@@ -722,6 +728,57 @@ BOOL WINAPI h_SetWindowPos(HWND wnd, HWND after, int x, int y, int w, int h, UIN
 		return o_SetWindowPos(wnd, after, r.left, r.top, r.right - r.left, r.bottom - r.top, (flags & ~SWP_NOMOVE) | SWP_FRAMECHANGED);
 	}
 	return o_SetWindowPos(wnd, after, x, y, w, h, flags);
+}
+
+// MainWindow::Init (0x4998b0) picks the display mode named by the [VIDEO] Mode cvar
+// (FDNYFireFighter.cfg). Name 1024x768 before it looks.
+using MainWindowInit_t = uint32_t(__fastcall*)(void* self);
+MainWindowInit_t o_MainWindowInit;
+uint32_t __fastcall h_MainWindowInit(void* self)
+{
+	using AssignCStr_t = void(__thiscall*)(void* slot, const char* s);
+	reinterpret_cast<AssignCStr_t>(addr::String_AssignCStr)(reinterpret_cast<void*>(addr::VideoModeName), kVideoMode);
+	uint32_t ok = o_MainWindowInit(self);
+	auto mode = *reinterpret_cast<const char**>(addr::VideoModeName);
+	bool exact = mode && !strcmp(mode + 0xc, kVideoMode);
+	Log("Video mode: %s%s", mode ? mode + 0xc : "?", exact ? "" : " (Warning: the driver has no 1024x768 mode; runs may not match other machines)");
+	return ok;
+}
+
+// The desktop's display mode is never changed while Windowed=1.
+decltype(&::ChangeDisplaySettingsExA) o_CDSExA;
+decltype(&::ChangeDisplaySettingsExW) o_CDSExW;
+decltype(&::ChangeDisplaySettingsA) o_CDSA;
+decltype(&::ChangeDisplaySettingsW) o_CDSW;
+void NoteModeChange(const char* fn, DWORD w, DWORD h)
+{
+	Log("Blocked %s (%lux%lu): the desktop display mode is left alone", fn, w, h);
+}
+LONG WINAPI h_CDSExA(LPCSTR dev, DEVMODEA* dm, HWND wnd, DWORD flags, LPVOID p)
+{
+	NoteModeChange("ChangeDisplaySettingsExA", dm ? dm->dmPelsWidth : 0, dm ? dm->dmPelsHeight : 0);
+	return DISP_CHANGE_SUCCESSFUL;
+}
+LONG WINAPI h_CDSExW(LPCWSTR dev, DEVMODEW* dm, HWND wnd, DWORD flags, LPVOID p)
+{
+	NoteModeChange("ChangeDisplaySettingsExW", dm ? dm->dmPelsWidth : 0, dm ? dm->dmPelsHeight : 0);
+	return DISP_CHANGE_SUCCESSFUL;
+}
+LONG WINAPI h_CDSA(DEVMODEA* dm, DWORD flags)
+{
+	NoteModeChange("ChangeDisplaySettingsA", dm ? dm->dmPelsWidth : 0, dm ? dm->dmPelsHeight : 0);
+	return DISP_CHANGE_SUCCESSFUL;
+}
+LONG WINAPI h_CDSW(DEVMODEW* dm, DWORD flags)
+{
+	NoteModeChange("ChangeDisplaySettingsW", dm ? dm->dmPelsWidth : 0, dm ? dm->dmPelsHeight : 0);
+	return DISP_CHANGE_SUCCESSFUL;
+}
+void HookApi(const char* dll, const char* fn, void* detour, void** orig)
+{
+	auto at = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA(dll), fn));
+	if (at && MH_CreateHook(at, detour, orig) == MH_OK)
+		MH_EnableHook(at);
 }
 
 template<typename T>
@@ -815,6 +872,11 @@ void InstallHooks()
 		auto swp = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("user32.dll"), "SetWindowPos"));
 		if (MH_CreateHook(swp, (void*)h_SetWindowPos, (void**)&o_SetWindowPos) == MH_OK)
 			MH_EnableHook(swp);
+		Hook(addr::MainWindow_Init, (MainWindowInit_t)h_MainWindowInit, &o_MainWindowInit, "MainWindow_Init");
+		HookApi("user32.dll", "ChangeDisplaySettingsExA", (void*)h_CDSExA, (void**)&o_CDSExA);
+		HookApi("user32.dll", "ChangeDisplaySettingsExW", (void*)h_CDSExW, (void**)&o_CDSExW);
+		HookApi("user32.dll", "ChangeDisplaySettingsA", (void*)h_CDSA, (void**)&o_CDSA);
+		HookApi("user32.dll", "ChangeDisplaySettingsW", (void*)h_CDSW, (void**)&o_CDSW);
 	}
 	Log("Sound RNG call at %08X redirected", (unsigned)addr::SoundPlay_RandCall);
 

@@ -85,8 +85,11 @@ void Frame(uint32_t frame)
 		timeLeft = *reinterpret_cast<float*>(p + addr::Player_TimeLeft);
 		rescued = *reinterpret_cast<int*>(p + addr::Player_Rescued);
 	}
+	// Entities are hashed only while a level runs (state 1): during a load the list
+	// holds half-built entities whose fields are not set yet.
 	World w;
-	WalkEntities(w);
+	if (GameState() == 1)
+		WalkEntities(w);
 	char line[384];
 	int n = snprintf(line, sizeof(line), "%u %d %.9g %.9g %.9g %.9g %.9g %.9g %d %08x %d %.9g %.9g %.9g %.9g %d %d %08x",
 		frame, elapsed, dt, pos[0], pos[1], pos[2], yaw, pitch, mtLeft, mtHash,

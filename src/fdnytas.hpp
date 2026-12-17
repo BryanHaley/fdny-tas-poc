@@ -23,6 +23,9 @@ namespace addr {
 	constexpr uintptr_t Engine_TickFrame      = 0x49a310; // thiscall(engine)
 	constexpr uintptr_t Engine_RenderFrame    = 0x499e60; // thiscall(engine)
 	constexpr uintptr_t Engine_WndProc        = 0x4996c0; // stdcall WNDPROC
+	constexpr uintptr_t MainWindow_Init       = 0x4998b0; // fastcall(this): creates the window, picks the video mode
+	constexpr uintptr_t VideoModeName         = 0x502a8c; // String*: [VIDEO] Mode cvar ("640x480")
+	constexpr uintptr_t String_AssignCStr     = 0x401d80; // thiscall(String** slot, const char*)
 	constexpr uintptr_t GameControls_IsDown   = 0x438480; // thiscall(ctrls, String*) -> bool
 	constexpr uintptr_t GameControls_WasPressed = 0x438550; // thiscall(ctrls, String*) -> bool
 	constexpr uintptr_t GameControls_GetAxis  = 0x4386f0; // thiscall(ctrls, String*) -> float (ST0)

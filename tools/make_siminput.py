@@ -15,7 +15,7 @@ TOOLS = [0x02, 0x03, 0x04]  # 1, 2, 3: axe, extinguisher, goggles
 ev = []
 
 def click(f, x, y):
-    ev.append((f, f"cursor {x} {y}"))
+    ev.append((f, f"cursor {x + 192} {y + 144}"))  # menu block centred on the 1024x768 screen
     ev.append((f + 30, "bd 0"))
     ev.append((f + 32, "bu 0"))
 

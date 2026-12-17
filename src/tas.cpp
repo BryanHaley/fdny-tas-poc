@@ -330,9 +330,11 @@ void Start()
 	if (newgameDifficulty >= 0) {
 		// Warning screen -> main menu "game" -> career: set the difficulty of the
 		// chosen (fresh) profile, pick it -> briefing "GO!" -> wait for the level.
+		// Menu positions within the 640x480 menu block, which the game centres on
+		// its 1024x768 screen: screen = menu + (192, 144).
 		auto click = [](int x, int y, unsigned after) {
 			char b[64];
-			snprintf(b, sizeof(b), "mouse %d %d", x, y);
+			snprintf(b, sizeof(b), "mouse %d %d", x + 192, y + 144);
 			menuSteps.push_back({5, b});
 			menuSteps.push_back({1, "click l"});
 			menuSteps.push_back({after, ""});

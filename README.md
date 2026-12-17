@@ -13,7 +13,7 @@ What it does:
 ## Requirements
 
 - FDNY Firefighter v2.03 (`FDNYFirefighter.exe` SHA-1 `d237deae85353e50aed592a958ca9ece1beb5064`), installed and running. Other builds are untested: the tool patches fixed addresses.
-- On current Windows the game's Direct3D driver needs a wrapper: [dgVoodoo2](https://dege.freeweb.hu/dgVoodoo2/) (`DDraw.dll`, `D3DImm.dll` and `dgVoodoo.conf` in the game folder). For a window, set `FullScreenMode = false` in `dgVoodoo.conf`.
+- On current Windows the game's Direct3D driver needs a wrapper: [dgVoodoo2](https://dege.freeweb.hu/dgVoodoo2/) (`DDraw.dll`, `D3DImm.dll` and `dgVoodoo.conf` in the game folder). Set `FullScreenMode = false` in `dgVoodoo.conf`: with `Windowed=1` (the default) the game always runs in a 1024×768 window, so runs render the same everywhere, and the desktop resolution is never changed.
 - To build: Visual Studio 2022 (Desktop C++, Win32), CMake 3.15+, and Rust with the `i686-pc-windows-msvc` target (`rustup target add i686-pc-windows-msvc`).
 
 ## Build and install

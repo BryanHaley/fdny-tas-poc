@@ -39,7 +39,7 @@ The hltas parser silently drops other properties. Put extra information in `//` 
 | `load <name>` | Boot with the profiles copied from `tas\profiles\<name>\*.rb` (copy them from `Saves\` to keep a career state). Then as `menu`. |
 | `map <name> [easy\|normal\|hard]` | As `newgame` into Training, then the game's `loadmap <name>`; the first framebulk runs on the first frame in `<name>`. A practice start: the game's `loadmap` keeps Training's level info, so the mission timer is not the level's (Bank showed ~45,000 s). `loadmap` from the menus crashes the game, so there is no shorter route. Map names are the `.bsp` names: `training`, `mbase`, `bar_r`, `gas_r`, `bank`, `boat_a`, `boat_b`, `subway_a`, `subway_b`, `oil_rig_a` … `oil_rig_d`. |
 
-**Determinism.** Every session (playback and recording) runs on a virtual clock from the first engine frame, with seeded RNGs, and with every new heap block zeroed: the game reads some fields it never initialises (which fires spread depends on one), so leftover memory would otherwise change the run. Playback in fast-forward gives the same result as real time. Keep the game's video mode the same between recording and playback (rendering consumes game randomness).
+**Determinism.** Every session (playback and recording) runs on a virtual clock from the first engine frame, with seeded RNGs, and with every new heap block zeroed: the game reads some fields it never initialises (which fires spread depends on one), so leftover memory would otherwise change the run. Playback in fast-forward gives the same result as real time. The game always runs at 1024×768 in a window (`Windowed=1`), whatever `FDNYFireFighter.cfg` says, so every run renders the same way on every machine (rendering draws from the game's randomness). The desktop's display mode is never changed.
 
 FDNY's saves are career profiles (`Saves\player%i.rb`), not mid-level saves, and the game rewrites them while playing. During a session the tool redirects `Saves\` to `tas\_session_saves\`, which is emptied (or filled from `tas\profiles\<name>\`) at boot. The real profiles are never touched by a TAS run.
 
@@ -102,7 +102,7 @@ The tool turns the view through the game's `STEER_YAW`/`STEER_PITCH` axes, by th
 | `key <name>` | event | Sends a key press (WM_KEYDOWN, WM_CHAR, WM_KEYUP) to the game window. Names are Windows virtual keys: `A`, `1`, `RETURN`, `ESCAPE`, `F1`, `VK_SPACE`, `0x41`. |
 | `kdown <name>` / `kup <name>` | event | Just the key-down or key-up message. |
 | `char <code>` | event | A WM_CHAR with this character code (text entry). |
-| `mouse <x> <y>` | event | Moves the menu cursor to (x, y) in the game's 640×480 UI coordinates, through the `MOUSE_X`/`MOUSE_Y` axes. |
+| `mouse <x> <y>` | event | Moves the menu cursor to (x, y) in screen pixels of the 1024×768 game window, through the `MOUSE_X`/`MOUSE_Y` axes. The menus are a 640×480 block centred on the screen, from (192, 144) to (832, 624). |
 | `click <l\|r\|m>` | event | Holds `MOUSE_LB`/`MOUSE_RB`/`MOUSE_MB` for this frame (a click on the menus). |
 | `mdown <button>` / `mup <button>` | event | Holds the mouse button from this frame until `mup`. |
 | `wheel <notches>` | event | `MOUSE_WHEEL` axis of notches × 120 this frame. |

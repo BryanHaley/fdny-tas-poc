@@ -123,7 +123,8 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 ## Menus ✅
 
 - The menus read the mouse through GameControls (`MOUSE_X`/`MOUSE_Y` axes, `MOUSE_LB`/`MOUSE_RB`), not window messages: `0x42d900` stores `(int)GetAxis("MOUSE_X")` in the UI object's `+0x288`, then adds the previous position and clamps.
-- Screens (640×480 UI coordinates): warning "Click to continue..." (495, 465); main menu "game" (97, 457), "scores", "options", "exit" along the bottom; career rows at y = 110 + 55·i for the six firefighters (name at x≈200, difficulty label at x≈437, delete at x≈508); briefing "GO!" (575, 450), "back", "options".
+- The menus are a 640×480 block centred on the screen: `MenuManager::Init 0x42dec0` clamps the cursor to `[W/2−320, W/2+320] × [H/2−240, H/2+240]` from the screen metrics at `0x4ffad8`/`0x4ffadc`, then sets those to 640×480 for the menu sprites. Cursor positions are screen pixels: at 1024×768 add (192, 144) to the coordinates below.
+- Screens (coordinates within the menu block): warning "Click to continue..." (495, 465); main menu "game" (97, 457), "scores", "options", "exit" along the bottom; career rows at y = 110 + 55·i for the six firefighters (name at x≈200, difficulty label at x≈437, delete at x≈508); briefing "GO!" (575, 450), "back", "options".
 - Clicking a difficulty label cycles normal → hard → easy. Fresh profiles all start at Training, normal.
 
 ## Audio / fmod ✅ (desync source found)
@@ -204,7 +205,9 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 
 ## Runtime notes
 
-- **Display:** the D3D driver fails ("Failed to initialize main window") on current Windows without a wrapper; dgVoodoo2 (`DDraw.dll`, `D3DImm.dll`, `dgVoodoo.conf` with `FullScreenMode=false`) works. The driver still sizes its window to the desktop with `SetWindowPos`/`GetSystemMetrics`; `Windowed=1` keeps it at a 640×480 client area (only calls from the game's main thread are changed: DXGI calls from other threads must pass, or the game deadlocks).
+- **Display:** the D3D driver fails ("Failed to initialize main window") on current Windows without a wrapper; dgVoodoo2 (`DDraw.dll`, `D3DImm.dll`, `dgVoodoo.conf` with `FullScreenMode=false`) works.
+- **Video mode:** `MainWindow::Init 0x4998b0` picks the mode by the names in the `[VIDEO]` cvars (`Mode` String* at `0x502a8c`, `Driver` at `0x502a88`, from `FDNYFireFighter.cfg`) with `DisplayModeList::FindModeByNames`. Sessions set `Mode` to `1024x768` first (`String::AssignCStr 0x401d80`, thiscall). `Drivers\D3DDrv.dll` is the only module that changes the display mode (DirectDraw `SetDisplayMode`), which dgVoodoo turns into a window; `ChangeDisplaySettings*` calls are blocked anyway.
+- The driver still sizes its window to the desktop with `SetWindowPos`/`GetSystemMetrics`; `Windowed=1` keeps it at a 1024×768 client area (only calls from the game's main thread are changed: DXGI calls from other threads must pass, or the game deadlocks).
 - **Intro movies** (`PlayMovie 0x485650`, DirectShow, full screen) change the desktop resolution; `SkipIntro=1` sets `0x5030c4`.
 - **Focus:** `Engine_MessageLoop` handles `WM_ACTIVATEAPP(0)` itself (`0x49947e`, before dispatch) and blocks in `GetMessage`; sessions filter it at `PeekMessageA`.
 - **Frame hook:** `Engine_TickFrame` runs once per engine frame; one `Engine_RenderFrame` follows each tick.
