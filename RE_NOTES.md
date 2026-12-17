@@ -17,6 +17,10 @@ The Ghidra project is `ghidra/fdny.gpr`. Functions named below are renamed in it
 
 Status markers: ✅ = confirmed in code, 🔶 = inferred, to verify at runtime.
 
+## Presenting frames (D3DDrv.dll)
+
+`Main_ShowBackBuffer` (D3DDrv RVA 0x4400, cdecl, no args, returns 1 on success) flips or blits the back buffer to the screen; the flip waits for the display's refresh, which capped fast-forward at the refresh rate (~60 fps) even with rendering skipped. fdnytas skips the call in fast-forward except about 60 times a second. It runs after the frame is drawn, so it cannot change game state. Signature check: `cmp eax, 0x887601c2` (DDERR_SURFACELOST) at +0x29.
+
 ## Globals
 
 | Address | What |

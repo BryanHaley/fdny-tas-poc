@@ -40,8 +40,12 @@ HWND s_hwnd;
 uint32_t s_frame;           // frames run in this session
 bool s_paused;
 bool s_advance;             // run one frame while paused
+// Fast-forward. s_ffSpeed is the toggled level (F1/F2/F3 or FDNYTAS_FASTFORWARD=N);
+// s_ffMax runs unpaced (F8 held, or FDNYTAS_FASTFORWARD=max). s_fastForward = either.
 bool s_fastForward;
-bool s_forceFastForward;   // FDNYTAS_FASTFORWARD=1 (test runs)
+int s_ffSpeed = 1;
+bool s_ffMax, s_ffMaxForced;
+LARGE_INTEGER s_lastPresentQpc;
 bool s_skipRender;
 bool s_injecting;           // our own window messages are being delivered
 double s_frametime = 0.017;
@@ -231,20 +235,31 @@ bool KeyPressed(int vk)
 bool IsHotkey(int vk)
 {
 	return vk == g_cfg.vkPause || vk == g_cfg.vkAdvance || vk == g_cfg.vkResume
-		|| vk == g_cfg.vkFastForward || vk == g_cfg.vkPlay || vk == g_cfg.vkRecord;
+		|| vk == g_cfg.vkFastForward || vk == g_cfg.vkPlay || vk == g_cfg.vkRecord
+		|| vk == g_cfg.vkFF2 || vk == g_cfg.vkFF5 || vk == g_cfg.vkFF10;
 }
 
 void PollHotkeys()
 {
 	bool focused = s_hwnd && GetForegroundWindow() == s_hwnd;
 	if (!focused) {
-		s_fastForward = s_forceFastForward;
+		s_ffMax = s_ffMaxForced;
+		s_fastForward = s_ffMax || s_ffSpeed > 1;
 		return;
 	}
 	bool pause = KeyPressed(g_cfg.vkPause), advance = KeyPressed(g_cfg.vkAdvance);
 	bool resume = KeyPressed(g_cfg.vkResume), play = KeyPressed(g_cfg.vkPlay);
 	bool record = KeyPressed(g_cfg.vkRecord);
-	s_fastForward = s_forceFastForward || (GetAsyncKeyState(g_cfg.vkFastForward) & 0x8000) != 0;
+	s_ffMax = s_ffMaxForced || (GetAsyncKeyState(g_cfg.vkFastForward) & 0x8000) != 0;
+	// F1/F2/F3: 2x/5x/10x; pressing the active level again returns to 1x.
+	const int levels[3] = {2, 5, 10};
+	const int keys[3] = {g_cfg.vkFF2, g_cfg.vkFF5, g_cfg.vkFF10};
+	for (int i = 0; i < 3; ++i)
+		if (KeyPressed(keys[i])) {
+			s_ffSpeed = s_ffSpeed == levels[i] ? 1 : levels[i];
+			game::SetStatus(s_ffSpeed > 1 ? "Fast-forward " + std::to_string(s_ffSpeed) + "x" : "Normal speed");
+		}
+	s_fastForward = s_ffMax || s_ffSpeed > 1;
 
 	if (play) {
 		if (s_mode == Mode::RECORDING)
@@ -273,11 +288,11 @@ void Pace()
 {
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
-	if (s_fastForward) {
+	if (s_ffMax) {
 		s_nextFrameQpc = now;
 		return;
 	}
-	auto step = static_cast<LONGLONG>(s_frametime * s_qpf.QuadPart);
+	auto step = static_cast<LONGLONG>(s_frametime / s_ffSpeed * s_qpf.QuadPart);
 	if (now.QuadPart - s_nextFrameQpc.QuadPart > s_qpf.QuadPart / 4)
 		s_nextFrameQpc = now; // fell far behind (loading): don't rush to catch up
 	while (now.QuadPart < s_nextFrameQpc.QuadPart) {
@@ -298,6 +313,15 @@ void InjectMessages()
 	s_injecting = false;
 }
 
+std::string FastForwardLabel()
+{
+	if (s_ffMax)
+		return "  >> max";
+	if (s_ffSpeed > 1)
+		return "  >> " + std::to_string(s_ffSpeed) + "x";
+	return "";
+}
+
 std::string StatusLine()
 {
 	char buf[256];
@@ -305,10 +329,10 @@ std::string StatusLine()
 	if (s_mode == Mode::PLAYBACK)
 		snprintf(buf, sizeof(buf), "fdnytas %s  frame %u  bulk %u/%u (%u)%s%s", mode, s_frame,
 			(unsigned)tas::CurrentFramebulk() + 1, (unsigned)tas::TotalFramebulks(), tas::CurrentRepeat(),
-			s_paused ? "  PAUSED" : "", s_fastForward ? "  >>" : "");
+			s_paused ? "  PAUSED" : "", FastForwardLabel().c_str());
 	else if (s_mode == Mode::RECORDING)
-		snprintf(buf, sizeof(buf), "fdnytas %s  frame %u  ft %s%s", mode, s_frame,
-			g_cfg.recordFrametime.c_str(), s_paused ? "  PAUSED" : "");
+		snprintf(buf, sizeof(buf), "fdnytas %s  frame %u  ft %s%s%s", mode, s_frame,
+			g_cfg.recordFrametime.c_str(), s_paused ? "  PAUSED" : "", FastForwardLabel().c_str());
 	else
 		snprintf(buf, sizeof(buf), "fdnytas %s", mode);
 	return buf;
@@ -355,6 +379,24 @@ HWND WINAPI h_GetForegroundWindow()
 	return GetForegroundWindow();
 }
 
+// D3DDrv's Main_ShowBackBuffer (RVA 0x4400) flips the back buffer to the screen and
+// waits for the display's refresh, which held fast-forward to ~60 fps. In fast-forward
+// every frame is still simulated and drawn, but only ~60 a second are presented. The
+// flip comes after the game is done with the frame, so the game cannot depend on it.
+using ShowBackBuffer_t = int(__cdecl*)();
+ShowBackBuffer_t o_ShowBackBuffer;
+int __cdecl h_ShowBackBuffer()
+{
+	if (s_mode != Mode::NONE && s_fastForward) {
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		if (now.QuadPart - s_lastPresentQpc.QuadPart < s_qpf.QuadPart / 60)
+			return 1;
+		s_lastPresentQpc = now;
+	}
+	return o_ShowBackBuffer();
+}
+
 void InstallLateHooks()
 {
 	s_lateHooksDone = true;
@@ -363,6 +405,15 @@ void InstallLateHooks()
 	PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "PeekMessageA", (void*)h_PeekMessageA, nullptr);
 	PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "GetForegroundWindow", (void*)h_GetForegroundWindow, (void**)&o_GetForegroundWindow);
 
+	if (auto d3d = reinterpret_cast<uint8_t*>(GetModuleHandleA("D3DDrv.dll"))) {
+		// Signature: the flip result check "cmp eax, DDERR_SURFACELOST" at +0x29.
+		static const uint8_t sig[] = {0x3d, 0xc2, 0x01, 0x76, 0x88};
+		if (!memcmp(d3d + 0x4429, sig, sizeof(sig)) && MH_CreateHook(d3d + 0x4400, (void*)h_ShowBackBuffer, (void**)&o_ShowBackBuffer) == MH_OK) {
+			MH_EnableHook(d3d + 0x4400);
+			Log("Present hooked (D3DDrv Main_ShowBackBuffer %p)", d3d + 0x4400);
+		} else
+			Log("Warning: D3DDrv Main_ShowBackBuffer not recognised; fast-forward is limited to the display rate");
+	}
 	if (auto genesis = GetModuleHandleA("Genesis.dll")) {
 		auto endFrame = GetProcAddress(genesis, "geEngine_EndFrame");
 		p_Printf = reinterpret_cast<Printf_t>(GetProcAddress(genesis, "geEngine_Printf"));
@@ -949,10 +1000,16 @@ void InstallHooks()
 		if (s_pendingMode == Mode::RECORDING && GetEnvironmentVariableA("FDNYTAS_SIMINPUT", sim, sizeof(sim)))
 			siminput::Load(ResolvePath(sim));
 		SetEnvironmentVariableA("FDNYTAS_SIMINPUT", nullptr);
-		char ff[8] = {};
-		if (GetEnvironmentVariableA("FDNYTAS_FASTFORWARD", ff, sizeof(ff)) && ff[0] == '1') {
-			s_forceFastForward = s_fastForward = true;
-			Log("Fast-forward from the start (FDNYTAS_FASTFORWARD=1)");
+		// FDNYTAS_FASTFORWARD=<N> plays at N times real time; =max as fast as possible.
+		char ff[16] = {};
+		if (GetEnvironmentVariableA("FDNYTAS_FASTFORWARD", ff, sizeof(ff))) {
+			if (!_stricmp(ff, "max"))
+				s_ffMaxForced = true;
+			else if (atoi(ff) >= 1)
+				s_ffSpeed = atoi(ff);
+			s_ffMax = s_ffMaxForced;
+			s_fastForward = s_ffMax || s_ffSpeed > 1;
+			Log("Fast-forward from the start: %s (FDNYTAS_FASTFORWARD=%s)", FastForwardLabel().c_str(), ff);
 		}
 		SetEnvironmentVariableA("FDNYTAS_FASTFORWARD", nullptr);
 		char ex[8] = {};
@@ -1032,6 +1089,9 @@ void Relaunch(Mode mode, const std::string& file)
 	SetEnvironmentVariableA("FDNYTAS_MODE", mode == Mode::PLAYBACK ? "play" : "record");
 	SetEnvironmentVariableA("FDNYTAS_FILE", file.c_str());
 	SetEnvironmentVariableA("FDNYTAS_PARENT", pid);
+	// Keep the fast-forward level across the restart.
+	std::string ffv = s_ffMaxForced ? "max" : std::to_string(s_ffSpeed);
+	SetEnvironmentVariableA("FDNYTAS_FASTFORWARD", s_ffMaxForced || s_ffSpeed > 1 ? ffv.c_str() : nullptr);
 	wchar_t exe[MAX_PATH];
 	GetModuleFileNameW(nullptr, exe, MAX_PATH);
 	std::wstring cmd = GetCommandLineW();

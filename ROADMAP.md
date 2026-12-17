@@ -49,7 +49,7 @@ Findings are in [RE_NOTES.md](RE_NOTES.md). The main design consequences:
 - [x] Absolute yaw/pitch through the `STEER_YAW`/`STEER_PITCH` axes.
 - [x] DirectInput `GetDeviceData`, `GetAsyncKeyState` and real window input blocked during playback; `WM_ACTIVATEAPP` filtered.
 - [x] Menu input: keys as window messages, the menu mouse through the `MOUSE_*` controls.
-- [x] Hotkeys (checked at runtime): pause F5, frame advance F6, resume F7, fast-forward F8, play/restart F9, record F11.
+- [x] Hotkeys (checked at runtime): pause F5, frame advance F6, resume F7, fast-forward F1/F2/F3 (2x/5x/10x) and F8 (held, unlimited), play/restart F9, record F11.
 
 ## Phase 5: Script playback (mostly lifted from BXT) ✅
 - [x] **Parser:** the hltas crate and its C++ wrapper, unchanged.

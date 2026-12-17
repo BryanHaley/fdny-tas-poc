@@ -157,7 +157,11 @@ static const char kDefaultIni[] =
 	"Pause=F5\r\n"
 	"FrameAdvance=F6\r\n"
 	"Resume=F7\r\n"
+	"; FastForward is held; the 2x/5x/10x keys toggle (press again for normal speed).\r\n"
 	"FastForward=F8\r\n"
+	"FastForward2x=F1\r\n"
+	"FastForward5x=F2\r\n"
+	"FastForward10x=F3\r\n"
 	"PlayScript=F9\r\n"
 	"Record=F11\r\n";
 
@@ -206,6 +210,9 @@ void LoadConfig()
 	g_cfg.vkFastForward = IniKey("FastForward", g_cfg.vkFastForward, path);
 	g_cfg.vkPlay = IniKey("PlayScript", g_cfg.vkPlay, path);
 	g_cfg.vkRecord = IniKey("Record", g_cfg.vkRecord, path);
+	g_cfg.vkFF2 = IniKey("FastForward2x", g_cfg.vkFF2, path);
+	g_cfg.vkFF5 = IniKey("FastForward5x", g_cfg.vkFF5, path);
+	g_cfg.vkFF10 = IniKey("FastForward10x", g_cfg.vkFF10, path);
 	Log("Config: script=%s record=%s frametime=%s overlay=%d statelog=%d",
 		g_cfg.script.c_str(), g_cfg.recordFile.c_str(), g_cfg.recordFrametime.c_str(), g_cfg.overlay, g_cfg.stateLog);
 }

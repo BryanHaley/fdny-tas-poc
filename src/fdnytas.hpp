@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#define FDNYTAS_VERSION "0.2.0"
+#define FDNYTAS_VERSION "0.3.0"
 
 // ---------------------------------------------------------------------------
 // Game addresses (FDNYFirefighter.exe v2.03, fixed image base 0x400000).
@@ -83,6 +83,7 @@ struct Config {
 	bool windowed = false;        // turn the game's full-desktop popup into a normal window (with dgVoodoo windowed)
 	int vkPause = VK_F5, vkAdvance = VK_F6, vkResume = VK_F7, vkFastForward = VK_F8;
 	int vkPlay = VK_F9, vkRecord = VK_F11;
+	int vkFF2 = VK_F1, vkFF5 = VK_F2, vkFF10 = VK_F3; // fast-forward 2x/5x/10x toggles
 };
 extern Config g_cfg;
 void LoadConfig();

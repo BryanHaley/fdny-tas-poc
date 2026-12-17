@@ -35,7 +35,8 @@ Default keys; change them in `fdnytas.ini` under `[hotkeys]`. They only act whil
 | F5 | Pause |
 | F6 | Frame advance (pauses, then steps one frame) |
 | F7 | Resume |
-| F8 (hold) | Fast-forward |
+| F1 / F2 / F3 | Fast-forward at 2x / 5x / 10x (press the same key again for normal speed) |
+| F8 (hold) | Fast-forward as fast as possible |
 | F9 | Restart the game and play `Script` (default `tas\run.fdnytas`) |
 | F11 | Restart the game and record to `RecordFile` (default `tas\recording.fdnytas`); press again to stop and save |
 
@@ -46,6 +47,10 @@ Put the script in the game's `tas\` folder and press F9 (it plays `Script` from 
 ```powershell
 $env:FDNYTAS_MODE='play'; $env:FDNYTAS_FILE='tas\gate3.fdnytas'; Start-Process D:\Games\FDNY\FDNYFirefighter.exe -WorkingDirectory D:\Games\FDNY
 ```
+
+To start in fast-forward, also set `FDNYTAS_FASTFORWARD` to a speed (`2`, `5`, `10`, any whole number) or to `max`; the F-keys still change it while the game runs, and the speed carries over when F9/F11 restart the game.
+
+Fast-forward runs every frame but shows only about 60 of them a second, so the speed is not held back by the display's refresh rate (about 1,100 frames a second at `max` on a recent PC). The run is the same at every speed.
 
 `tools\run.ps1` does this and waits: `tools\run.ps1 -Script tas\gate3.fdnytas [-Fast] [-Copy out.log]`. It closes the game when the script ends and prints the last state-log line.
 
