@@ -22,6 +22,11 @@ static uint32_t Fnv(const void* data, size_t n, uint32_t h = 2166136261u)
 
 struct World { int count = 0; uint32_t hash = 2166136261u; };
 
+// Debug: FDNYTAS_ENTDUMP=<first>-<last> writes every entity (vtable, kind, position,
+// first 0x140 bytes) on those frames to tas\entdump.txt.
+static FILE* s_dump;
+static unsigned s_dumpFirst = 1, s_dumpLast = 0, s_dumpFrame;
+
 static void WalkEntities(World& w)
 {
 	__try {
@@ -34,14 +39,27 @@ static void WalkEntities(World& w)
 			if (e) {
 				int kind = *reinterpret_cast<int*>(e + 0x18);
 				w.hash = Fnv(&kind, 4, w.hash);
-				w.hash = Fnv(e + 0x4c, 12, w.hash);       // position
+				// +0x4c is the position for kinds 0-2 (props, player, victims). Triggers (4),
+				// fires (6) and kind 8 keep {id, index, pointer} there: hash the id and index
+				// but not the pointer, which differs between runs with the heap layout.
+				bool hasPos = kind == 0 || kind == 1 || kind == 2;
+				w.hash = Fnv(e + 0x4c, hasPos ? 12 : 8, w.hash);
 				if (kind == 2)
 					w.hash = Fnv(e + 0x120, 4, w.hash);   // victim state
 				else if (kind == 6) {
+					w.hash = Fnv(e + 0x7c, 12, w.hash);   // fire centre
 					w.hash = Fnv(e + 0x70, 4, w.hash);    // fire mode
 					w.hash = Fnv(e + 0x128, 4, w.hash);   // fire intensity
 				}
 				++w.count;
+				if (s_dump) {
+					auto f = reinterpret_cast<float*>(e + 0x4c);
+					fprintf(s_dump, "%u #%d vt=%08x kind=%d pos=%.9g,%.9g,%.9g :", s_dumpFrame, w.count,
+						*reinterpret_cast<uint32_t*>(e), kind, f[0], f[1], f[2]);
+					for (int i = 0; i < 0x140; i += 4)
+						fprintf(s_dump, " %08x", *reinterpret_cast<uint32_t*>(e + i));
+					fputc('\n', s_dump);
+				}
 			}
 			node = *reinterpret_cast<uint8_t**>(node + 4);
 		}
@@ -61,6 +79,9 @@ void Open(const std::string& path)
 	Close();
 	CreateDirectoryA((GameDirA() + "tas").c_str(), nullptr);
 	s_file = fopen(path.c_str(), "w");
+	char range[64] = {};
+	if (GetEnvironmentVariableA("FDNYTAS_ENTDUMP", range, sizeof(range)) && sscanf(range, "%u-%u", &s_dumpFirst, &s_dumpLast) == 2)
+		s_dump = fopen("tas\\entdump.txt", "w");
 	Log("State log %s: %s", path.c_str(), s_file ? "open" : "could not open");
 	if (s_file)
 		fprintf(s_file, "# frame elapsed_ms dt pos_x pos_y pos_z yaw pitch mt_left mt_hash"
@@ -88,8 +109,14 @@ void Frame(uint32_t frame)
 	// Entities are hashed only while a level runs (state 1): during a load the list
 	// holds half-built entities whose fields are not set yet.
 	World w;
+	s_dumpFrame = frame;
+	FILE* dumpWas = s_dump;
+	if (!(frame >= s_dumpFirst && frame <= s_dumpLast))
+		s_dump = nullptr;
 	if (GameState() == 1)
 		WalkEntities(w);
+	if (s_dump) fflush(s_dump);
+	s_dump = dumpWas;
 	char line[384];
 	int n = snprintf(line, sizeof(line), "%u %d %.9g %.9g %.9g %.9g %.9g %.9g %d %08x %d %.9g %.9g %.9g %.9g %d %d %08x",
 		frame, elapsed, dt, pos[0], pos[1], pos[2], yaw, pitch, mtLeft, mtHash,

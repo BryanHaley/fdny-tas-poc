@@ -1,12 +1,12 @@
 version 1
 demo human
-seed 1080409739 1080409739
+seed 1086907102 1086907102
 load_command menu
 frames
-// Recorded with fdnytas 0.1.0 on 2026-12-16 15:37
+// Recorded with fdnytas 0.1.0 on 2026-12-16 17:25
 // exe_sha1 d237deae85353e50aed592a958ca9ece1beb5064
 // genesis_sha1 eb24ab0c39f3e67a0c5d131e061173a8d850a822
-// rerecords 4
+// rerecords 7
 ----------|------|------|0.017|-|-|60
 ----------|------|------|0.017|-|-|18|axis MOUSE_X 25;axis MOUSE_Y 25
 ----------|------|------|0.017|-|-|1|axis MOUSE_X 25;axis MOUSE_Y 15
