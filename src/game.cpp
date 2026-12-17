@@ -753,8 +753,35 @@ BOOL WINAPI h_SetWindowPos(HWND wnd, HWND after, int x, int y, int w, int h, UIN
 // (FDNYFireFighter.cfg). Name 1024x768 before it looks.
 using MainWindowInit_t = uint32_t(__fastcall*)(void* self);
 MainWindowInit_t o_MainWindowInit;
+// When the cfg names a driver that does not exist (a clean install says "Primary
+// Display Driver"), DisplayModeList::AutoPickDefaultMode (0x48f0e0) takes the first
+// "d3d" driver and its first mode named like 640/480. Point its Direct3D tokens at
+// 1024/768 instead (the mov imm32 at 0x48f111 and 0x48f12d).
+void PatchDefaultModeTokens()
+{
+	static const char w[] = "1024", h[] = "768";
+	struct Site { uintptr_t at; uint8_t disp; uintptr_t was; const char* wasText; const char* now; };
+	const Site sites[] = {{0x48f111, 0x34, 0x4e3aa0, "640", w}, {0x48f12d, 0x44, 0x4e3a94, "480", h}};
+	for (auto& t : sites) {
+		auto b = reinterpret_cast<uint8_t*>(t.at);
+		if (b[0] != 0xc7 || b[1] != 0x44 || b[2] != 0x24 || b[3] != t.disp || *reinterpret_cast<uint32_t*>(b + 4) != t.was
+				|| strcmp(reinterpret_cast<const char*>(t.was), t.wasText)) {
+			Log("Video mode: unexpected bytes at %08X, default mode not patched", (unsigned)t.at);
+			return;
+		}
+	}
+	for (auto& t : sites) {
+		uint32_t v = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(t.now));
+		DWORD old;
+		VirtualProtect(reinterpret_cast<void*>(t.at + 4), 4, PAGE_EXECUTE_READWRITE, &old);
+		memcpy(reinterpret_cast<void*>(t.at + 4), &v, 4);
+		VirtualProtect(reinterpret_cast<void*>(t.at + 4), 4, old, &old);
+	}
+}
+
 uint32_t __fastcall h_MainWindowInit(void* self)
 {
+	PatchDefaultModeTokens();
 	using AssignCStr_t = void(__thiscall*)(void* slot, const char* s);
 	reinterpret_cast<AssignCStr_t>(addr::String_AssignCStr)(reinterpret_cast<void*>(addr::VideoModeName), kVideoMode);
 	uint32_t ok = o_MainWindowInit(self);
