@@ -170,6 +170,16 @@ namespace recorder {
 	size_t Frames();
 }
 
+// reloc.cpp: the decomp project's moved exe (FDNYTAS_MAP); inactive for the original exe
+namespace reloc {
+	bool Load(const std::string& path, std::string& error);
+	bool Active();
+	size_t Count();
+	uintptr_t Reloc(uintptr_t old);                  // the new copy's address, or 0
+	uintptr_t Moved(uintptr_t old, const char* what); // the second site to patch, or 0 (logs why when the map is active)
+	uintptr_t Fn(uintptr_t old);                     // the address to call: relocated when mapped
+}
+
 namespace speedrun {
 	bool SetRescueBot(bool enabled);
 	std::string SetSpawns(const std::string& map, const std::string& list); // error message or ""

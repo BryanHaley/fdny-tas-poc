@@ -17,6 +17,12 @@ The Ghidra project is `ghidra/fdny.gpr`. Functions named below are renamed in it
 
 Status markers: ✅ = confirmed in code, 🔶 = inferred, to verify at runtime.
 
+## The decomp project's moved exe (`FDNYTAS_MAP`)
+
+The matching rebuild of FDNYFirefighter.exe keeps the original .text (0x401000–0x4dc000) byte-for-byte and relinks every function into a new section `.moved` (from 0x507000; SizeOfImage 0x1fb000, same TimeDateStamp 0x3C88E972). Relinked calls reach the new copies; pointers in data (vtables, callbacks, the WNDPROC) still reach the old ones, so both copies can run. Data, .rdata and vtables don't move.
+
+`FDNYTAS_MAP` (path relative to the game folder) names a map of `old_hex new_hex [c]` lines, one per label (function starts and branch targets), sorted by old address; `c` marks a function recompiled from C. `reloc::Reloc(old)` takes the greatest label ≤ old and adds the offset; inside a `c` function (offset ≠ 0) there is no matching site. Every hook and patch is applied to both copies, each detour calling its own copy's trampoline; mid-function sites are byte-checked first and skipped with a "can't patch" line otherwise; functions the DLL calls itself are called through the new copy. Without the map the moved exe gets no hooks (plain proxy) and the log says why. For the original exe nothing changes.
+
 ## Presenting frames (D3DDrv.dll)
 
 `Main_ShowBackBuffer` (D3DDrv RVA 0x4400, cdecl, no args, returns 1 on success) flips or blits the back buffer to the screen; the flip waits for the display's refresh, which capped fast-forward at the refresh rate (~60 fps) even with rendering skipped. fdnytas skips the call in fast-forward except about 60 times a second. It runs after the frame is drawn, so it cannot change game state. Signature check: `cmp eax, 0x887601c2` (DDERR_SURFACELOST) at +0x29.

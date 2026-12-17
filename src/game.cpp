@@ -18,11 +18,13 @@ using Printf_t = int(__cdecl*)(void* engine, int x, int y, const char* fmt, ...)
 using CreateDevice_t = HRESULT(__stdcall*)(void* self, const GUID& guid, void** out, void* outer);
 using GetDeviceData_t = HRESULT(__stdcall*)(void* self, DWORD cb, void* data, DWORD* inOut, DWORD flags);
 
-TickFrame_t o_TickFrame;
-RenderFrame_t o_RenderFrame;
-WNDPROC o_WndProc;
-Control_t o_IsDown, o_WasPressed, o_WasReleased;
-Axis_t o_GetAxis;
+// [0]: the original copy; [1]: the moved exe's new copy (reloc.cpp). Each detour
+// is instantiated per copy and calls its own copy's trampoline.
+TickFrame_t o_TickFrame[2];
+RenderFrame_t o_RenderFrame[2];
+WNDPROC o_WndProc[2];
+Control_t o_IsDown[2], o_WasPressed[2], o_WasReleased[2];
+Axis_t o_GetAxis[2];
 EndFrame_t o_EndFrame;
 Printf_t p_Printf;
 CreateDevice_t o_CreateDevice;
@@ -309,7 +311,7 @@ void InjectMessages()
 		return;
 	s_injecting = true;
 	for (auto& m : s_in.messages)
-		o_WndProc(s_hwnd, m.msg, m.wp, m.lp);
+		o_WndProc[0](s_hwnd, m.msg, m.wp, m.lp); // the copy the window class points at
 	s_injecting = false;
 }
 
@@ -447,7 +449,7 @@ using RtlReAllocateHeap_t = void*(NTAPI*)(void* heap, ULONG flags, void* ptr, SI
 using malloc_t = void*(__cdecl*)(size_t);
 RtlAllocateHeap_t o_RtlAllocateHeap;
 RtlReAllocateHeap_t o_RtlReAllocateHeap;
-malloc_t o_GameMalloc;
+malloc_t o_GameMalloc[2];
 
 void* NTAPI h_RtlAllocateHeap(void* heap, ULONG flags, SIZE_T size)
 {
@@ -459,9 +461,10 @@ void* NTAPI h_RtlReAllocateHeap(void* heap, ULONG flags, void* ptr, SIZE_T size)
 	return o_RtlReAllocateHeap(heap, flags | HEAP_ZERO_MEMORY, ptr, size);
 }
 
+template<int C>
 void* __cdecl h_GameMalloc(size_t size)
 {
-	void* p = o_GameMalloc(size);
+	void* p = o_GameMalloc[C](size);
 	if (p)
 		memset(p, 0, size);
 	return p;
@@ -474,8 +477,11 @@ void ZeroHeap()
 	auto r = reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlReAllocateHeap"));
 	bool ok = MH_CreateHook(a, (void*)h_RtlAllocateHeap, (void**)&o_RtlAllocateHeap) == MH_OK && MH_EnableHook(a) == MH_OK;
 	ok = MH_CreateHook(r, (void*)h_RtlReAllocateHeap, (void**)&o_RtlReAllocateHeap) == MH_OK && MH_EnableHook(r) == MH_OK && ok;
-	ok = MH_CreateHook((void*)addr::CRT_malloc, (void*)h_GameMalloc, (void**)&o_GameMalloc) == MH_OK
+	ok = MH_CreateHook((void*)addr::CRT_malloc, (void*)h_GameMalloc<0>, (void**)&o_GameMalloc[0]) == MH_OK
 		&& MH_EnableHook((void*)addr::CRT_malloc) == MH_OK && ok;
+	if (auto moved = reloc::Moved(addr::CRT_malloc, "CRT_malloc"))
+		ok = MH_CreateHook((void*)moved, (void*)h_GameMalloc<1>, (void**)&o_GameMalloc[1]) == MH_OK
+			&& MH_EnableHook((void*)moved) == MH_OK && ok;
 	Log("Zero-filled heap for this session: %s", ok ? "on" : "FAILED");
 }
 
@@ -487,12 +493,13 @@ void ExecGameLineNow(const std::string& line)
 	using FromCStr_t = void(__thiscall*)(uint32_t* slot, const char*);
 	using ExecLine_t = void(__thiscall*)(void* engine, uint32_t str);
 	uint32_t str = 0;
-	reinterpret_cast<FromCStr_t>(addr::String_FromCStr)(&str, line.c_str());
-	reinterpret_cast<ExecLine_t>(addr::ScriptEngine_ExecLine)(reinterpret_cast<void*>(addr::ScriptEngine), str); // consumes str
+	reinterpret_cast<FromCStr_t>(reloc::Fn(addr::String_FromCStr))(&str, line.c_str());
+	reinterpret_cast<ExecLine_t>(reloc::Fn(addr::ScriptEngine_ExecLine))(reinterpret_cast<void*>(addr::ScriptEngine), str); // consumes str
 	Log("frame %u: game line '%s'", s_frame, line.c_str());
 }
 
 // ---- hooks ----
+template<int C>
 void __fastcall h_TickFrame(void* self, void* edx)
 {
 	if (!s_lateHooksDone) {
@@ -508,7 +515,7 @@ void __fastcall h_TickFrame(void* self, void* edx)
 
 	if (s_mode == Mode::NONE) {
 		s_skipRender = false;
-		o_TickFrame(self, edx);
+		o_TickFrame[C](self, edx);
 		return;
 	}
 
@@ -531,7 +538,7 @@ void __fastcall h_TickFrame(void* self, void* edx)
 				Log("FDNYTAS_EXIT set: exiting");
 				TerminateProcess(GetCurrentProcess(), 0);
 			}
-			o_TickFrame(self, edx);
+			o_TickFrame[C](self, edx);
 			return;
 		}
 		s_frametime = ft;
@@ -543,7 +550,7 @@ void __fastcall h_TickFrame(void* self, void* edx)
 				Log("FDNYTAS_EXIT set: exiting");
 				TerminateProcess(GetCurrentProcess(), 0);
 			}
-			o_TickFrame(self, edx);
+			o_TickFrame[C](self, edx);
 			return;
 		}
 		siminput::BeginFrame(s_frame);
@@ -561,7 +568,7 @@ void __fastcall h_TickFrame(void* self, void* edx)
 		s_gameLines.pop_front();
 	}
 
-	o_TickFrame(self, edx);
+	o_TickFrame[C](self, edx);
 
 	if (s_mode == Mode::PLAYBACK)
 		s_prevHeld = s_in.held;
@@ -574,19 +581,21 @@ void __fastcall h_TickFrame(void* self, void* edx)
 		s_paused = true;
 }
 
+template<int C>
 void __fastcall h_RenderFrame(void* self, void* edx)
 {
 	if (s_skipRender)
 		return;
-	o_RenderFrame(self, edx);
+	o_RenderFrame[C](self, edx);
 }
 
+template<int C>
 LRESULT CALLBACK h_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
 	if (!s_hwnd && hwnd)
 		s_hwnd = hwnd;
 	if (s_injecting || s_mode == Mode::NONE)
-		return o_WndProc(hwnd, msg, wp, lp);
+		return o_WndProc[C](hwnd, msg, wp, lp);
 
 	// Losing focus would pause the game clock and block in GetMessage.
 	if (msg == WM_ACTIVATEAPP && !wp)
@@ -599,7 +608,7 @@ LRESULT CALLBACK h_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	if (s_mode == Mode::RECORDING && (key || mouse))
 		recorder::OnMessage(msg, wp, lp);
-	return o_WndProc(hwnd, msg, wp, lp);
+	return o_WndProc[C](hwnd, msg, wp, lp);
 }
 
 void NoteControl(const char* kind, const char* name)
@@ -611,17 +620,19 @@ void NoteControl(const char* kind, const char* name)
 		Log("control query %s (frame %u, mode %d)", key.c_str(), s_frame, (int)s_mode);
 }
 
+template<int C>
 bool __fastcall h_IsDown(void* self, void* edx, void* name)
 {
 	NoteControl("IsDown", ControlName(name));
 	if (s_mode == Mode::PLAYBACK)
 		return s_in.held.count(ControlName(name)) != 0;
-	bool v = o_IsDown(self, edx, name);
+	bool v = o_IsDown[C](self, edx, name);
 	if (s_mode == Mode::RECORDING)
 		recorder::OnIsDown(ControlName(name), v);
 	return v;
 }
 
+template<int C>
 bool __fastcall h_WasPressed(void* self, void* edx, void* name)
 {
 	NoteControl("WasPressed", ControlName(name));
@@ -633,7 +644,7 @@ bool __fastcall h_WasPressed(void* self, void* edx, void* name)
 			return false;
 		return s_in.held.count(n) && !s_prevHeld.count(n);
 	}
-	bool v = o_WasPressed(self, edx, name);
+	bool v = o_WasPressed[C](self, edx, name);
 	if (s_mode == Mode::RECORDING)
 		recorder::OnWasPressed(ControlName(name), v);
 	return v;
@@ -641,6 +652,7 @@ bool __fastcall h_WasPressed(void* self, void* edx, void* name)
 
 // Releases: PlayerRescueEnt::UpdateLocomotionAndTools asks WasReleased("ACTION") to
 // stop the hose. Derived like presses: held last frame, not held now.
+template<int C>
 bool __fastcall h_WasReleased(void* self, void* edx, void* name)
 {
 	NoteControl("WasReleased", ControlName(name));
@@ -652,7 +664,7 @@ bool __fastcall h_WasReleased(void* self, void* edx, void* name)
 			return false;
 		return s_prevHeld.count(n) && !s_in.held.count(n);
 	}
-	bool v = o_WasReleased(self, edx, name);
+	bool v = o_WasReleased[C](self, edx, name);
 	if (s_mode == Mode::RECORDING)
 		recorder::OnWasReleased(ControlName(name), v);
 	return v;
@@ -665,6 +677,7 @@ float ViewAngle(uintptr_t off, bool& present)
 	return p ? *reinterpret_cast<float*>(p + off) : 0.f;
 }
 
+template<int C>
 float __fastcall h_GetAxis(void* self, void* edx, void* name)
 {
 	std::string n = ControlName(name);
@@ -695,7 +708,7 @@ float __fastcall h_GetAxis(void* self, void* edx, void* name)
 		auto it = s_in.axes.find(n);
 		return it == s_in.axes.end() ? 0.f : it->second;
 	}
-	float v = o_GetAxis(self, edx, name);
+	float v = o_GetAxis[C](self, edx, name);
 	if (s_mode == Mode::RECORDING) {
 		bool present = false;
 		float base = 0;
@@ -803,7 +816,7 @@ BOOL WINAPI h_SetWindowPos(HWND wnd, HWND after, int x, int y, int w, int h, UIN
 // MainWindow::Init (0x4998b0) picks the display mode named by the [VIDEO] Mode cvar
 // (FDNYFireFighter.cfg). Name 1024x768 before it looks.
 using MainWindowInit_t = uint32_t(__fastcall*)(void* self);
-MainWindowInit_t o_MainWindowInit;
+MainWindowInit_t o_MainWindowInit[2];
 // When the cfg names a driver that does not exist (a clean install says "Primary
 // Display Driver"), DisplayModeList::AutoPickDefaultMode (0x48f0e0) takes the first
 // "d3d" driver and its first mode named like 640/480. Point its Direct3D tokens at
@@ -813,29 +826,44 @@ void PatchDefaultModeTokens()
 	static const char w[] = "1024", h[] = "768";
 	struct Site { uintptr_t at; uint8_t disp; uintptr_t was; const char* wasText; const char* now; };
 	const Site sites[] = {{0x48f111, 0x34, 0x4e3aa0, "640", w}, {0x48f12d, 0x44, 0x4e3a94, "480", h}};
-	for (auto& t : sites) {
-		auto b = reinterpret_cast<uint8_t*>(t.at);
-		if (b[0] != 0xc7 || b[1] != 0x44 || b[2] != 0x24 || b[3] != t.disp || *reinterpret_cast<uint32_t*>(b + 4) != t.was
-				|| strcmp(reinterpret_cast<const char*>(t.was), t.wasText)) {
-			Log("Video mode: unexpected bytes at %08X, default mode not patched", (unsigned)t.at);
-			return;
+	static bool done;
+	if (done)
+		return;
+	done = true;
+	// The original copy, then the moved exe's new copy (reloc.cpp).
+	for (int copy = 0; copy < 2; ++copy) {
+		uintptr_t at[2];
+		bool ok = true;
+		for (int i = 0; i < 2; ++i) {
+			at[i] = copy ? reloc::Moved(sites[i].at, "the default video mode token") : sites[i].at;
+			auto b = reinterpret_cast<uint8_t*>(at[i]);
+			if (!at[i])
+				ok = false;
+			else if (b[0] != 0xc7 || b[1] != 0x44 || b[2] != 0x24 || b[3] != sites[i].disp || *reinterpret_cast<uint32_t*>(b + 4) != sites[i].was
+					|| strcmp(reinterpret_cast<const char*>(sites[i].was), sites[i].wasText)) {
+				Log("can't patch the default video mode token at %08X: unexpected bytes", (unsigned)at[i]);
+				ok = false;
+			}
 		}
-	}
-	for (auto& t : sites) {
-		uint32_t v = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(t.now));
-		DWORD old;
-		VirtualProtect(reinterpret_cast<void*>(t.at + 4), 4, PAGE_EXECUTE_READWRITE, &old);
-		memcpy(reinterpret_cast<void*>(t.at + 4), &v, 4);
-		VirtualProtect(reinterpret_cast<void*>(t.at + 4), 4, old, &old);
+		if (!ok)
+			continue;
+		for (int i = 0; i < 2; ++i) {
+			uint32_t v = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(sites[i].now));
+			DWORD old;
+			VirtualProtect(reinterpret_cast<void*>(at[i] + 4), 4, PAGE_EXECUTE_READWRITE, &old);
+			memcpy(reinterpret_cast<void*>(at[i] + 4), &v, 4);
+			VirtualProtect(reinterpret_cast<void*>(at[i] + 4), 4, old, &old);
+		}
 	}
 }
 
+template<int C>
 uint32_t __fastcall h_MainWindowInit(void* self)
 {
 	PatchDefaultModeTokens();
 	using AssignCStr_t = void(__thiscall*)(void* slot, const char* s);
-	reinterpret_cast<AssignCStr_t>(addr::String_AssignCStr)(reinterpret_cast<void*>(addr::VideoModeName), kVideoMode);
-	uint32_t ok = o_MainWindowInit(self);
+	reinterpret_cast<AssignCStr_t>(reloc::Fn(addr::String_AssignCStr))(reinterpret_cast<void*>(addr::VideoModeName), kVideoMode);
+	uint32_t ok = o_MainWindowInit[C](self);
 	auto mode = *reinterpret_cast<const char**>(addr::VideoModeName);
 	bool exact = mode && !strcmp(mode + 0xc, kVideoMode);
 	Log("Video mode: %s%s", mode ? mode + 0xc : "?", exact ? "" : " (Warning: the driver has no 1024x768 mode; runs may not match other machines)");
@@ -885,6 +913,28 @@ void Hook(uintptr_t at, T detour, T* orig, const char* name)
 	if (st == MH_OK)
 		st = MH_EnableHook(reinterpret_cast<void*>(at));
 	Log("hook %-24s %08X: %s", name, (unsigned)at, MH_StatusToString(st));
+}
+
+// Hooks a function in the original copy and, in the moved exe, its new copy.
+template<typename T>
+void HookBoth(uintptr_t at, T d0, T d1, T* orig, const char* name)
+{
+	Hook(at, d0, &orig[0], name);
+	if (auto moved = reloc::Moved(at, name))
+		Hook(moved, d1, &orig[1], name);
+}
+
+// A call to `callee` at `at` (E8 rel32) now calls `target`; checked before writing.
+void RedirectCall(uintptr_t at, uintptr_t callee, void* target, const char* what)
+{
+	auto p = reinterpret_cast<uint8_t*>(at);
+	uintptr_t was = at + 5 + *reinterpret_cast<int32_t*>(p + 1);
+	if (p[0] != 0xE8 || (was != callee && was != reloc::Fn(callee))) {
+		Log("can't patch %s at %08X: not a call to %08X", what, (unsigned)at, (unsigned)callee);
+		return;
+	}
+	WriteCall(at, target);
+	Log("%s at %08X redirected", what, (unsigned)at);
 }
 
 } // namespace
@@ -947,14 +997,17 @@ void InstallHooks()
 	CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr));
 	QueryPerformanceFrequency(&s_qpf);
 	MH_Initialize();
-	Hook(addr::Engine_TickFrame, (TickFrame_t)h_TickFrame, &o_TickFrame, "Engine_TickFrame");
-	Hook(addr::Engine_RenderFrame, (RenderFrame_t)h_RenderFrame, &o_RenderFrame, "Engine_RenderFrame");
-	Hook(addr::Engine_WndProc, (WNDPROC)h_WndProc, &o_WndProc, "Engine_WndProc");
-	Hook(addr::GameControls_IsDown, (Control_t)h_IsDown, &o_IsDown, "GameControls_IsDown");
-	Hook(addr::GameControls_WasPressed, (Control_t)h_WasPressed, &o_WasPressed, "GameControls_WasPressed");
-	Hook(addr::GameControls_WasReleased, (Control_t)h_WasReleased, &o_WasReleased, "GameControls_WasReleased");
-	Hook(addr::GameControls_GetAxis, (Axis_t)h_GetAxis, &o_GetAxis, "GameControls_GetAxis");
-	WriteCall(addr::SoundPlay_RandCall, (void*)AudioRandFloat);
+#define HOOK_BOTH(at, T, h, o, name) HookBoth(at, (T)h<0>, (T)h<1>, o, name)
+	HOOK_BOTH(addr::Engine_TickFrame, TickFrame_t, h_TickFrame, o_TickFrame, "Engine_TickFrame");
+	HOOK_BOTH(addr::Engine_RenderFrame, RenderFrame_t, h_RenderFrame, o_RenderFrame, "Engine_RenderFrame");
+	HOOK_BOTH(addr::Engine_WndProc, WNDPROC, h_WndProc, o_WndProc, "Engine_WndProc");
+	HOOK_BOTH(addr::GameControls_IsDown, Control_t, h_IsDown, o_IsDown, "GameControls_IsDown");
+	HOOK_BOTH(addr::GameControls_WasPressed, Control_t, h_WasPressed, o_WasPressed, "GameControls_WasPressed");
+	HOOK_BOTH(addr::GameControls_WasReleased, Control_t, h_WasReleased, o_WasReleased, "GameControls_WasReleased");
+	HOOK_BOTH(addr::GameControls_GetAxis, Axis_t, h_GetAxis, o_GetAxis, "GameControls_GetAxis");
+	RedirectCall(addr::SoundPlay_RandCall, addr::MT_GenFloat01, (void*)AudioRandFloat, "Sound RNG call");
+	if (auto moved = reloc::Moved(addr::SoundPlay_RandCall, "Sound RNG call"))
+		RedirectCall(moved, addr::MT_GenFloat01, (void*)AudioRandFloat, "Sound RNG call");
 	if (g_cfg.skipIntro) {
 		// PlayMovie (0x485650) returns at once when this flag is set: no intro AVIs
 		// (their DirectShow full-screen playback changes the desktop resolution).
@@ -970,13 +1023,12 @@ void InstallHooks()
 		auto swp = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("user32.dll"), "SetWindowPos"));
 		if (MH_CreateHook(swp, (void*)h_SetWindowPos, (void**)&o_SetWindowPos) == MH_OK)
 			MH_EnableHook(swp);
-		Hook(addr::MainWindow_Init, (MainWindowInit_t)h_MainWindowInit, &o_MainWindowInit, "MainWindow_Init");
+		HOOK_BOTH(addr::MainWindow_Init, MainWindowInit_t, h_MainWindowInit, o_MainWindowInit, "MainWindow_Init");
 		HookApi("user32.dll", "ChangeDisplaySettingsExA", (void*)h_CDSExA, (void**)&o_CDSExA);
 		HookApi("user32.dll", "ChangeDisplaySettingsExW", (void*)h_CDSExW, (void**)&o_CDSExW);
 		HookApi("user32.dll", "ChangeDisplaySettingsA", (void*)h_CDSA, (void**)&o_CDSA);
 		HookApi("user32.dll", "ChangeDisplaySettingsW", (void*)h_CDSW, (void**)&o_CDSW);
 	}
-	Log("Sound RNG call at %08X redirected", (unsigned)addr::SoundPlay_RandCall);
 
 	// A session requested by a relaunch (see Relaunch).
 	char mode[16] = {}, file[MAX_PATH] = {};
@@ -1072,14 +1124,14 @@ Mode CurrentMode() { return s_mode; }
 
 void SeedRNG(unsigned gameSeed, int64_t engineSeed)
 {
-	reinterpret_cast<void(__cdecl*)(unsigned)>(addr::MT_Seed)(gameSeed);
+	reinterpret_cast<void(__cdecl*)(unsigned)>(reloc::Fn(addr::MT_Seed))(gameSeed);
 	if (auto genesis = reinterpret_cast<uint8_t*>(GetModuleHandleA("Genesis.dll")))
 		*reinterpret_cast<uint32_t*>(genesis + addr::Genesis_holdrand_rva) = static_cast<uint32_t>(engineSeed);
 }
 
 void ResetGameClock()
 {
-	reinterpret_cast<void(__fastcall*)(void*, void*)>(addr::GameClock_Reset)(reinterpret_cast<void*>(addr::GameClock), nullptr);
+	reinterpret_cast<void(__fastcall*)(void*, void*)>(reloc::Fn(addr::GameClock_Reset))(reinterpret_cast<void*>(addr::GameClock), nullptr);
 }
 
 void Relaunch(Mode mode, const std::string& file)

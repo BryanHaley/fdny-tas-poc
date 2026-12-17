@@ -41,6 +41,8 @@ The hltas parser silently drops other properties. Put extra information in `//` 
 
 **Determinism.** Every session (playback and recording) runs on a virtual clock from the first engine frame, with seeded RNGs, and with every new heap block zeroed: the game reads some fields it never initialises (which fires spread depends on one), so leftover memory would otherwise change the run. Playback in fast-forward (F1/F2/F3 at 2x/5x/10x, F8 held for as fast as possible, or `FDNYTAS_FASTFORWARD=<N>|max`) gives the same result as real time. The game always runs at 1024×768 in a window (`Windowed=1`), whatever `FDNYFireFighter.cfg` says, so every run renders the same way on every machine (rendering draws from the game's randomness). The desktop's display mode is never changed.
 
+**The decomp project's moved exe** (same TimeDateStamp, larger SizeOfImage) is supported when `FDNYTAS_MAP` names its address map; see RE_NOTES.md.
+
 FDNY's saves are career profiles (`Saves\player%i.rb`), not mid-level saves, and the game rewrites them while playing. During a session the tool redirects `Saves\` to `tas\_session_saves\`, which is emptied (or filled from `tas\profiles\<name>\`) at boot. The real profiles are never touched by a TAS run.
 
 ## Frames section

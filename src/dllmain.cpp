@@ -66,7 +66,25 @@ static bool IsFDNY()
 	char exe[MAX_PATH];
 	GetModuleFileNameA(nullptr, exe, MAX_PATH);
 	Log("Host %s, TimeDateStamp %08lX", exe, nt->FileHeader.TimeDateStamp);
-	return nt->FileHeader.TimeDateStamp == 0x3C88E972 && nt->OptionalHeader.SizeOfImage == 0x107000;
+	if (nt->FileHeader.TimeDateStamp != 0x3C88E972)
+		return false;
+	if (nt->OptionalHeader.SizeOfImage == 0x107000)
+		return true;
+	// The decomp project's moved exe: same build, functions relinked into a new
+	// section. It needs the map of old to new addresses (reloc.cpp).
+	char map[MAX_PATH] = {};
+	if (!GetEnvironmentVariableA("FDNYTAS_MAP", map, sizeof(map)) || !map[0]) {
+		Log("SizeOfImage %08lX is not the original's (00107000) and FDNYTAS_MAP is not set: can't find the moved functions",
+			nt->OptionalHeader.SizeOfImage);
+		return false;
+	}
+	std::string path = ResolvePath(map), error;
+	if (!reloc::Load(path, error)) {
+		Log("SizeOfImage %08lX: FDNYTAS_MAP %s", nt->OptionalHeader.SizeOfImage, error.c_str());
+		return false;
+	}
+	Log("Moved exe (SizeOfImage %08lX): map %s, %u entries", nt->OptionalHeader.SizeOfImage, path.c_str(), (unsigned)reloc::Count());
+	return true;
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)

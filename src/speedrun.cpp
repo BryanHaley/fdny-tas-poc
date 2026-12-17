@@ -18,9 +18,17 @@ namespace speedrun {
 static const uintptr_t TryStartRescue = 0x455230;   // push -1 (6A FF) -> ret
 static const uintptr_t RescueBotCtorEnable = 0x4514f3; // mov byte [esi+0x18],1: the imm8
 static const uintptr_t SpawnHook = 0x45d717;        // inside VictimRescueEnt::SpawnAtSpot, before SnapToFloor
-static const uintptr_t SpawnBack = 0x45d71e;
 static const uintptr_t SnapToFloor = 0x49da00;
-static const uint8_t kSpawnOrig[7] = {0x8b, 0xcd, 0xe8, 0xe2, 0x02, 0x04, 0x00}; // mov ecx,ebp; call SnapToFloor
+// mov ecx,ebp; call SnapToFloor (rel32 checked separately: it differs in the moved exe's copy)
+static const uint8_t kSpawnOrig[3] = {0x8b, 0xcd, 0xe8};
+
+// The site in the original copy, then in the moved exe's new copy (reloc.cpp), if any.
+static int Sites(uintptr_t old, const char* what, uintptr_t out[2])
+{
+	out[0] = old;
+	out[1] = reloc::Moved(old, what);
+	return out[1] ? 2 : 1;
+}
 
 static std::map<std::string, std::vector<int>> s_spawns;
 static bool s_hooked;
@@ -37,19 +45,30 @@ static void Write(uintptr_t at, const void* bytes, size_t n)
 	FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(at), n);
 }
 
-bool SetRescueBot(bool enabled)
+static bool SetRescueBotAt(uintptr_t startAt, uintptr_t immAt, bool enabled)
 {
-	auto* start = reinterpret_cast<uint8_t*>(TryStartRescue);
-	auto* imm = reinterpret_cast<uint8_t*>(RescueBotCtorEnable);
+	auto* start = reinterpret_cast<uint8_t*>(startAt);
+	auto* imm = reinterpret_cast<uint8_t*>(immAt);
 	bool known = (start[0] == 0x6a || start[0] == 0xc3) && start[1] == 0xff && (*imm == 0 || *imm == 1)
 		&& imm[-3] == 0xc6 && imm[-2] == 0x46 && imm[-1] == 0x18;
 	if (!known) {
-		Log("rescuebot: unexpected bytes at %08X/%08X, not patched", (unsigned)TryStartRescue, (unsigned)RescueBotCtorEnable);
+		Log("rescuebot: can't patch %08X/%08X: unexpected bytes", (unsigned)startAt, (unsigned)immAt);
 		return false;
 	}
 	uint8_t first = enabled ? 0x6a : 0xc3, en = enabled ? 1 : 0;
-	Write(TryStartRescue, &first, 1);
-	Write(RescueBotCtorEnable, &en, 1);
+	Write(startAt, &first, 1);
+	Write(immAt, &en, 1);
+	return true;
+}
+
+bool SetRescueBot(bool enabled)
+{
+	if (!SetRescueBotAt(TryStartRescue, RescueBotCtorEnable, enabled))
+		return false;
+	auto start = reloc::Moved(TryStartRescue, "rescuebot TryStartRescue");
+	auto imm = reloc::Moved(RescueBotCtorEnable, "rescuebot constructor byte");
+	if (start && imm)
+		SetRescueBotAt(start, imm, enabled);
 	Log("rescuebot: %s", enabled ? "on (as shipped)" : "off");
 	return true;
 }
@@ -104,14 +123,15 @@ extern "C" void __cdecl OnVictimSpawn(uint8_t* victim)
 	Log("spawns: %s victim %d -> spot %d", s_map.c_str(), ord, want);
 }
 
-static bool InstallSpawnHook()
+static bool InstallSpawnHookAt(uintptr_t site)
 {
-	if (s_hooked)
-		return true;
-	if (memcmp(reinterpret_cast<void*>(SpawnHook), kSpawnOrig, sizeof(kSpawnOrig))) {
-		Log("spawns: unexpected bytes at %08X, not hooked", (unsigned)SpawnHook);
+	auto b = reinterpret_cast<uint8_t*>(site);
+	uintptr_t callee = site + 7 + *reinterpret_cast<int32_t*>(b + 3);
+	if (memcmp(b, kSpawnOrig, sizeof(kSpawnOrig)) || (callee != SnapToFloor && callee != reloc::Fn(SnapToFloor))) {
+		Log("spawns: can't hook %08X: unexpected bytes", (unsigned)site);
 		return false;
 	}
+	uintptr_t back = site + 7;
 	auto t = static_cast<uint8_t*>(VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
 	if (!t)
 		return false;
@@ -124,14 +144,27 @@ static bool InstallSpawnHook()
 	put1(0x83); put1(0xc4); put1(0x04);     // add esp, 4
 	put1(0x61); put1(0x9d);                 // popad; popfd
 	put1(0x8b); put1(0xcd);                 // mov ecx, ebp (displaced)
-	put1(0xe8); rel(SnapToFloor);           // call SnapToFloor (displaced)
-	put1(0xe9); rel(SpawnBack);             // jmp back
+	put1(0xe8); rel(callee);                // call SnapToFloor (displaced; this copy's)
+	put1(0xe9); rel(back);                  // jmp back
 	uint8_t patch[7] = {0xe9, 0, 0, 0, 0, 0x90, 0x90};
-	uint32_t r = (uint32_t)((uintptr_t)t - (SpawnHook + 5));
+	uint32_t r = (uint32_t)((uintptr_t)t - (site + 5));
 	memcpy(patch + 1, &r, 4);
-	Write(SpawnHook, patch, sizeof(patch));
+	Write(site, patch, sizeof(patch));
+	Log("spawns: hook installed at %08X", (unsigned)site);
+	return true;
+}
+
+static bool InstallSpawnHook()
+{
+	if (s_hooked)
+		return true;
+	uintptr_t sites[2];
+	int n = Sites(SpawnHook, "the spawns hook", sites);
+	if (!InstallSpawnHookAt(sites[0]))
+		return false;
+	if (n > 1)
+		InstallSpawnHookAt(sites[1]);
 	s_hooked = true;
-	Log("spawns: hook installed at %08X", (unsigned)SpawnHook);
 	return true;
 }
 

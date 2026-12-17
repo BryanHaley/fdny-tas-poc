@@ -46,6 +46,7 @@ add_library (fdnytas SHARED
 	src/profiles.cpp
 	src/siminput.cpp
 	src/speedrun.cpp
+	src/reloc.cpp
 	src/dinput8.def)
 target_link_options (fdnytas PRIVATE /MAP)
 set_target_properties (fdnytas PROPERTIES
