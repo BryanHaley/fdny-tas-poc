@@ -98,6 +98,8 @@ The tool turns the view through the game's `STEER_YAW`/`STEER_PITCH` axes, by th
 | `hold <CONTROL>` | state | Holds any game control by name, e.g. `hold MOVE_FORWARD`, or one with no letter. |
 | `press <CONTROL>` | event | Makes `WasPressed(CONTROL)` true this frame. |
 | `nopress <CONTROL>` | event | Makes `WasPressed(CONTROL)` false this frame, even if the control is held. |
+| `release <CONTROL>` | event | Makes `WasReleased(CONTROL)` true this frame. Without it, a release is "held last frame, not held now" (the hose stops on the release of `ACTION`). |
+| `norelease <CONTROL>` | event | Makes `WasReleased(CONTROL)` false this frame. |
 | `axis <CONTROL> <value>` | state | Answers `GetAxis(CONTROL)` with a value, e.g. `axis MOUSE_WHEEL 120`. |
 | `key <name>` | event | Sends a key press (WM_KEYDOWN, WM_CHAR, WM_KEYUP) to the game window. Names are Windows virtual keys: `A`, `1`, `RETURN`, `ESCAPE`, `F1`, `VK_SPACE`, `0x41`. |
 | `kdown <name>` / `kup <name>` | event | Just the key-down or key-up message. |
@@ -131,7 +133,7 @@ Property lines inside the frames section, as in hltas.
 F11 restarts the game and records from boot, on the same zeroed heap as playback, (`load_command` from the ini's `RecordLoad`, default `menu`) at the fixed `RecordFrametime`. Each frame the recorder writes down what the game asked and what it was told:
 
 - the controls held (as letters where one exists, otherwise `hold`);
-- control presses (`press`, or `tool` for tool selection) and presses the game did not see (`nopress`);
+- control presses (`press`, or `tool` for tool selection) and presses the game did not see (`nopress`), and likewise releases (`release`, `norelease`) where they differ from the held state;
 - the view: yaw and pitch after the frame, as absolute angles, whenever they changed;
 - other axes the game read (`axis`), including the menu cursor;
 - keyboard and mouse window messages (`key`/`kdown`/`kup`/`char`, `mouse`, `mdown`/`mup`, `wheel`).

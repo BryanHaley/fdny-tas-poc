@@ -143,6 +143,9 @@ static std::string RunCommands(const std::string& commands, FrameInput* out, boo
 		} else if (op == "press" || op == "nopress") {
 			if (!(ss >> a)) return op + " needs a control name";
 			if (ev) ev->pressed.insert(op == "press" ? a : "!" + a);
+		} else if (op == "release" || op == "norelease") {
+			if (!(ss >> a)) return op + " needs a control name";
+			if (ev) ev->released.insert(op == "release" ? a : "!" + a);
 		} else if (op == "axis") {
 			float v;
 			if (!(ss >> a >> v)) return "axis needs a control name and a value";

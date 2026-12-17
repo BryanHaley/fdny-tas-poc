@@ -8,6 +8,7 @@
 //   kd <dik> / ku <dik>   key down / up (DIK scan code, e.g. 0x11 = W)
 //   mm <dx> <dy>          relative mouse movement this frame
 //   bd <n> / bu <n>       mouse button n (0 = left, 1 = right) down / up
+//   wm|wld|wlu <x> <y>    post WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP
 //   cursor <x> <y>        move the menu cursor to (x, y) over the next frames
 //                         (closed loop on the game's cursor, like a hand would)
 //   end                   stop recording and save (then exit with FDNYTAS_EXIT=1)
@@ -74,6 +75,13 @@ void BeginFrame(unsigned frame)
 		else if (e.op == "bu") s_mouse.push_back({(DWORD)(12 + e.a), 0});
 		else if (e.op == "cursor") { s_cursor = true; s_cx = e.a; s_cy = e.b; }
 		else if (e.op == "end") s_end = true;
+		// Window mouse messages, as a real mouse also sends them: wm x y (move),
+		// wld/wlu x y (left button down/up).
+		else if (e.op == "wm" || e.op == "wld" || e.op == "wlu") {
+			UINT msg = e.op == "wm" ? WM_MOUSEMOVE : e.op == "wld" ? WM_LBUTTONDOWN : WM_LBUTTONUP;
+			if (HWND w = game::Window())
+				PostMessageA(w, msg, e.op == "wld" ? MK_LBUTTON : 0, MAKELPARAM(e.a, e.b));
+		}
 	}
 	if (s_cursor) {
 		auto ui = *reinterpret_cast<uint8_t**>(addr::pUI);

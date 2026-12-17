@@ -28,6 +28,7 @@ namespace addr {
 	constexpr uintptr_t String_AssignCStr     = 0x401d80; // thiscall(String** slot, const char*)
 	constexpr uintptr_t GameControls_IsDown   = 0x438480; // thiscall(ctrls, String*) -> bool
 	constexpr uintptr_t GameControls_WasPressed = 0x438550; // thiscall(ctrls, String*) -> bool
+	constexpr uintptr_t GameControls_WasReleased = 0x438620; // thiscall(ctrls, String*) -> bool; the hose/tools (ACTION)
 	constexpr uintptr_t GameControls_GetAxis  = 0x4386f0; // thiscall(ctrls, String*) -> float (ST0)
 	constexpr uintptr_t MT_Seed               = 0x404b50; // cdecl(uint)
 	constexpr uintptr_t GameClock_Reset       = 0x42c1a0; // thiscall(clock)
@@ -108,6 +109,7 @@ enum class Mode { NONE, PLAYBACK, RECORDING };
 struct FrameInput {
 	std::unordered_set<std::string> held;     // GameControls_IsDown names
 	std::unordered_set<std::string> pressed;  // GameControls_WasPressed names (explicit)
+	std::unordered_set<std::string> released; // GameControls_WasReleased names (explicit; "!name" = not released)
 	std::unordered_map<std::string, float> axes; // GameControls_GetAxis names other than STEER_*
 	bool mousePresent = false;                // menu cursor target (UI coordinates)
 	int mouseX = 0, mouseY = 0;
@@ -159,6 +161,7 @@ namespace recorder {
 	void BeginFrame();                         // clear the per-frame capture
 	void OnIsDown(const std::string& name, bool v);
 	void OnWasPressed(const std::string& name, bool v);
+	void OnWasReleased(const std::string& name, bool v);
 	void OnAxis(const std::string& name, float v, float base, bool basePresent);
 	void OnMessage(UINT msg, WPARAM wp, LPARAM lp);
 	void EndFrame();

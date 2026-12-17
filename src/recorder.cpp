@@ -19,7 +19,7 @@ static size_t s_frames;
 static std::string s_header;        // comments for the first framebulk
 
 // Per-frame capture.
-static std::map<std::string, bool> s_isDown, s_wasPressed;
+static std::map<std::string, bool> s_isDown, s_wasPressed, s_wasReleased;
 static std::map<std::string, float> s_axes;
 static bool s_yawSet, s_pitchSet;
 static float s_yaw, s_pitch;
@@ -124,6 +124,7 @@ void BeginFrame()
 {
 	s_isDown.clear();
 	s_wasPressed.clear();
+	s_wasReleased.clear();
 	s_axes.clear();
 	s_yawSet = s_pitchSet = false;
 	// Window messages arrive between frames, so s_cmds is not cleared here: they
@@ -138,6 +139,11 @@ void OnIsDown(const std::string& name, bool v)
 void OnWasPressed(const std::string& name, bool v)
 {
 	s_wasPressed[name] = s_wasPressed[name] || v;
+}
+
+void OnWasReleased(const std::string& name, bool v)
+{
+	s_wasReleased[name] = s_wasReleased[name] || v;
 }
 
 void OnAxis(const std::string& name, float v, float base, bool basePresent)
@@ -228,6 +234,14 @@ void EndFrame()
 		} else if (!kv.second && derived) {
 			cmds.push_back("nopress " + kv.first);
 		}
+	}
+	// Releases likewise: playback derives "held last frame, not held now".
+	for (auto& kv : s_wasReleased) {
+		bool derived = s_prevHeld.count(kv.first) && !held.count(kv.first);
+		if (kv.second && !derived)
+			cmds.push_back("release " + kv.first);
+		else if (!kv.second && derived)
+			cmds.push_back("norelease " + kv.first);
 	}
 	for (auto& kv : s_axes)
 		if (kv.second != 0.f) {

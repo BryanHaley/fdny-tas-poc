@@ -7,6 +7,7 @@
 param([Parameter(Mandatory)][string]$Script, [string]$Copy, [int]$Timeout = 600, [switch]$NoExit,
       [switch]$Record, [string]$Sim, [switch]$Fast)
 $game = 'D:\Games\FDNY'
+if (-not $Record -and -not (Test-Path (Join-Path $game $Script))) { throw "No such script: $game\$Script" }
 Get-Process FDNYFirefighter -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1
 $env:FDNYTAS_MODE = $(if ($Record) { 'record' } else { 'play' }); $env:FDNYTAS_FILE = $Script

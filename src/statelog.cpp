@@ -39,14 +39,21 @@ static void WalkEntities(World& w)
 			if (e) {
 				int kind = *reinterpret_cast<int*>(e + 0x18);
 				w.hash = Fnv(&kind, 4, w.hash);
-				// +0x4c is the position for kinds 0-2 (props, player, victims). Triggers (4),
-				// fires (6) and kind 8 keep {id, index, pointer} there: hash the id and index
-				// but not the pointer, which differs between runs with the heap layout.
-				bool hasPos = kind == 0 || kind == 1 || kind == 2;
-				w.hash = Fnv(e + 0x4c, hasPos ? 12 : 8, w.hash);
-				if (kind == 2)
+				// Only fields whose layout is known are hashed, by vtable: props (0x4e1390),
+				// the player (0x4e1c48) and victims (0x4e25b8) have their position at +0x4c;
+				// triggers (0x4e0df8), fires (0x4e1780) and kind 8 (0x4e1090) keep
+				// {id, index, pointer} there (the id and index are hashed, the pointer is not).
+				// Other entities may be smaller than 0x50 bytes: reading +0x4c there reads the
+				// next heap block, which depends on the heap layout, not on the game.
+				uint32_t vt = *reinterpret_cast<uint32_t*>(e);
+				w.hash = Fnv(&vt, 4, w.hash);
+				if (vt == 0x4e1390 || vt == 0x4e1c48 || vt == 0x4e25b8)
+					w.hash = Fnv(e + 0x4c, 12, w.hash);
+				else if (vt == 0x4e0df8 || vt == 0x4e1780 || vt == 0x4e1090)
+					w.hash = Fnv(e + 0x4c, 8, w.hash);
+				if (vt == 0x4e25b8)
 					w.hash = Fnv(e + 0x120, 4, w.hash);   // victim state
-				else if (kind == 6) {
+				else if (vt == 0x4e1780) {
 					w.hash = Fnv(e + 0x7c, 12, w.hash);   // fire centre
 					w.hash = Fnv(e + 0x70, 4, w.hash);    // fire mode
 					w.hash = Fnv(e + 0x128, 4, w.hash);   // fire intensity

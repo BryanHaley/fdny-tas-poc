@@ -21,7 +21,7 @@ using GetDeviceData_t = HRESULT(__stdcall*)(void* self, DWORD cb, void* data, DW
 TickFrame_t o_TickFrame;
 RenderFrame_t o_RenderFrame;
 WNDPROC o_WndProc;
-Control_t o_IsDown, o_WasPressed;
+Control_t o_IsDown, o_WasPressed, o_WasReleased;
 Axis_t o_GetAxis;
 EndFrame_t o_EndFrame;
 Printf_t p_Printf;
@@ -588,6 +588,25 @@ bool __fastcall h_WasPressed(void* self, void* edx, void* name)
 	return v;
 }
 
+// Releases: PlayerRescueEnt::UpdateLocomotionAndTools asks WasReleased("ACTION") to
+// stop the hose. Derived like presses: held last frame, not held now.
+bool __fastcall h_WasReleased(void* self, void* edx, void* name)
+{
+	NoteControl("WasReleased", ControlName(name));
+	if (s_mode == Mode::PLAYBACK) {
+		std::string n = ControlName(name);
+		if (s_in.released.count(n))
+			return true;
+		if (s_in.released.count("!" + n))
+			return false;
+		return s_prevHeld.count(n) && !s_in.held.count(n);
+	}
+	bool v = o_WasReleased(self, edx, name);
+	if (s_mode == Mode::RECORDING)
+		recorder::OnWasReleased(ControlName(name), v);
+	return v;
+}
+
 float ViewAngle(uintptr_t off, bool& present)
 {
 	auto p = reinterpret_cast<uint8_t*>(game::Player());
@@ -855,6 +874,7 @@ void InstallHooks()
 	Hook(addr::Engine_WndProc, (WNDPROC)h_WndProc, &o_WndProc, "Engine_WndProc");
 	Hook(addr::GameControls_IsDown, (Control_t)h_IsDown, &o_IsDown, "GameControls_IsDown");
 	Hook(addr::GameControls_WasPressed, (Control_t)h_WasPressed, &o_WasPressed, "GameControls_WasPressed");
+	Hook(addr::GameControls_WasReleased, (Control_t)h_WasReleased, &o_WasReleased, "GameControls_WasReleased");
 	Hook(addr::GameControls_GetAxis, (Axis_t)h_GetAxis, &o_GetAxis, "GameControls_GetAxis");
 	WriteCall(addr::SoundPlay_RandCall, (void*)AudioRandFloat);
 	if (g_cfg.skipIntro) {

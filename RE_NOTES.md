@@ -149,6 +149,7 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 **GameControls** (`main\IO\GameControls.cpp`). Controls are looked up by name (a refcounted string; the chars are at `+0xc`). Each control has a list of bindings to source objects. Their vtable: `+0` IsDown, `+4` WasPressed, `+0xc` GetAxis.
 - `GameControls_IsDown 0x438480(this, &name)`
 - `GameControls_WasPressed 0x438550(this, &name)` (an edge, used e.g. for `ESCAPE`-style menu toggles: `0x452570` asks `0x4e0af0`)
+- `GameControls::WasReleased 0x438620(this, &name)` (vtable `+8`), called once: `PlayerRescueEnt::UpdateLocomotionAndTools` asks it for `ACTION` to stop the hose. Unhooked, a playback never saw the release and kept spraying (extra RNG draws from the release frame on).
 - `GameControls_GetAxis 0x4386f0(this, &name)`, which returns a float in ST0
 - `GameControls_AddBinding 0x438bf0`
 - The default binding table is built in `FUN_004395c0` / `FUN_00437f30`.
