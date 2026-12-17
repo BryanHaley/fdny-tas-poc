@@ -49,6 +49,10 @@ static bool SetRescueBotAt(uintptr_t startAt, uintptr_t immAt, bool enabled)
 {
 	auto* start = reinterpret_cast<uint8_t*>(startAt);
 	auto* imm = reinterpret_cast<uint8_t*>(immAt);
+	if (!reloc::Live(startAt, 2) || !reloc::Live(immAt - 3, 4)) {
+		Log("rescuebot: can't patch %08X/%08X: not there in this exe", (unsigned)startAt, (unsigned)immAt);
+		return false;
+	}
 	bool known = (start[0] == 0x6a || start[0] == 0xc3) && start[1] == 0xff && (*imm == 0 || *imm == 1)
 		&& imm[-3] == 0xc6 && imm[-2] == 0x46 && imm[-1] == 0x18;
 	if (!known) {
@@ -63,25 +67,27 @@ static bool SetRescueBotAt(uintptr_t startAt, uintptr_t immAt, bool enabled)
 
 bool SetRescueBot(bool enabled)
 {
-	if (!SetRescueBotAt(TryStartRescue, RescueBotCtorEnable, enabled))
-		return false;
+	// Each copy that is there (reloc.cpp): the original, and a rebuilt exe's new one.
+	bool any = SetRescueBotAt(TryStartRescue, RescueBotCtorEnable, enabled);
 	auto start = reloc::Moved(TryStartRescue, "rescuebot TryStartRescue");
 	auto imm = reloc::Moved(RescueBotCtorEnable, "rescuebot constructor byte");
 	if (start && imm)
-		SetRescueBotAt(start, imm, enabled);
+		any = SetRescueBotAt(start, imm, enabled) || any;
+	if (!any)
+		return false;
 	Log("rescuebot: %s", enabled ? "on (as shipped)" : "off");
 	return true;
 }
 
 static std::string CurrentMap()
 {
-	auto session = *reinterpret_cast<uint8_t**>(addr::pSession);
+	auto session = *reinterpret_cast<uint8_t**>(reloc::At(addr::pSession));
 	if (!session)
 		return "";
 	// GameSession+0x660: the map name RequestLevelChange (0x42a260) was given,
 	// which is also right after loadmap; +0x688 is the menu's TLevelInfo.
 	auto str = *reinterpret_cast<char**>(session + 0x660); // String -> chars at +0xc
-	if (!str || str == reinterpret_cast<char*>(0x501908) || !str[0xc]) {
+	if (!str || str == reinterpret_cast<char*>(reloc::At(0x501908)) || !str[0xc]) {
 		auto tli = *reinterpret_cast<uint8_t**>(session + 0x688);
 		str = tli ? *reinterpret_cast<char**>(tli) : nullptr;
 	}
@@ -126,8 +132,12 @@ extern "C" void __cdecl OnVictimSpawn(uint8_t* victim)
 static bool InstallSpawnHookAt(uintptr_t site)
 {
 	auto b = reinterpret_cast<uint8_t*>(site);
+	if (!reloc::Live(site, 7)) {
+		Log("spawns: can't hook %08X: not there in this exe", (unsigned)site);
+		return false;
+	}
 	uintptr_t callee = site + 7 + *reinterpret_cast<int32_t*>(b + 3);
-	if (memcmp(b, kSpawnOrig, sizeof(kSpawnOrig)) || (callee != SnapToFloor && callee != reloc::Fn(SnapToFloor))) {
+	if (memcmp(b, kSpawnOrig, sizeof(kSpawnOrig)) || (callee != SnapToFloor && callee != reloc::At(SnapToFloor))) {
 		Log("spawns: can't hook %08X: unexpected bytes", (unsigned)site);
 		return false;
 	}
@@ -160,10 +170,11 @@ static bool InstallSpawnHook()
 		return true;
 	uintptr_t sites[2];
 	int n = Sites(SpawnHook, "the spawns hook", sites);
-	if (!InstallSpawnHookAt(sites[0]))
-		return false;
+	bool any = InstallSpawnHookAt(sites[0]);
 	if (n > 1)
-		InstallSpawnHookAt(sites[1]);
+		any = InstallSpawnHookAt(sites[1]) || any;
+	if (!any)
+		return false;
 	s_hooked = true;
 	return true;
 }

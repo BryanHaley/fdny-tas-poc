@@ -17,11 +17,16 @@ The Ghidra project is `ghidra/fdny.gpr`. Functions named below are renamed in it
 
 Status markers: ✅ = confirmed in code, 🔶 = inferred, to verify at runtime.
 
-## The decomp project's moved exe (`FDNYTAS_MAP`)
+## Rebuilt ("moved") exe and DLLs: address maps (`FDNYTAS_MAP`)
 
-The matching rebuild of FDNYFirefighter.exe keeps the original .text (0x401000–0x4dc000) byte-for-byte and relinks every function into a new section `.moved` (from 0x507000; SizeOfImage 0x1fb000, same TimeDateStamp 0x3C88E972). Relinked calls reach the new copies; pointers in data (vtables, callbacks, the WNDPROC) still reach the old ones, so both copies can run. Data, .rdata and vtables don't move.
+The decomp project rebuilds FDNYFirefighter.exe, D3DDrv.dll and Genesis.dll with code at new places, and later builds may move more (data too). The DLL assumes nothing about a rebuild's layout beyond what a map says. See `src/reloc.cpp`.
 
-`FDNYTAS_MAP` (path relative to the game folder) names a map of `old_hex new_hex [c]` lines, one per label (function starts and branch targets), sorted by old address; `c` marks a function recompiled from C. `reloc::Reloc(old)` takes the greatest label ≤ old and adds the offset; inside a `c` function (offset ≠ 0) there is no matching site. Every hook and patch is applied to both copies, each detour calling its own copy's trampoline; mid-function sites are byte-checked first and skipped with a "can't patch" line otherwise; functions the DLL calls itself are called through the new copy. Without the map the moved exe gets no hooks (plain proxy) and the log says why. For the original exe nothing changes.
+- **Map format.** `FDNYTAS_MAP` is a `;`-separated list of files (relative to the game folder); `Module.dll=path` puts a whole file under that module. In a file, `[Module.dll]` starts a module's section; lines before any section are the exe's. Lines are `old_hex new_hex [c]`, one per label (function starts, branch targets, data labels if anything in data moves), sorted by old address; `#` lines are comments. Old addresses are the retail files' (exe at 0x400000, DLLs at 0x10000000); new ones are at the rebuild's own ImageBase, and DLLs are converted to where they load.
+- **Lookup.** The greatest label at or below the address, in the same retail section (the retail section tables are built in), at the same offset; inside a function marked `c` (compiled from C) only its start maps. Unmapped addresses stay where they were.
+- **What follows the map:** every hook and patch, every game function the DLL calls, and every game address it reads (globals, objects, vtables, strings, Genesis's RNG seed).
+- **Both copies.** The moved exe keeps its original code in place (pointers in data still reach it), so code hooks and patches go to both copies, each detour calling its own copy's trampoline. The moved DLLs blank their original code with int3 and export the new copies: a copy that is missing or blank is skipped. Mid-function sites are byte-checked in each copy; a failure logs "can't patch X at Y" and goes on.
+- **The exe needs its map** when its SizeOfImage isn't the retail 0x107000 (TimeDateStamp must still be 0x3C88E972); without one it stays a plain proxy and the log says why. With the retail exe, the exe's map section is ignored; DLL sections still apply.
+- Genesis needs no map today: its hooks go through exports, and its data doesn't move.
 
 ## Presenting frames (D3DDrv.dll)
 

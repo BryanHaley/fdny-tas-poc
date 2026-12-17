@@ -66,24 +66,28 @@ static bool IsFDNY()
 	char exe[MAX_PATH];
 	GetModuleFileNameA(nullptr, exe, MAX_PATH);
 	Log("Host %s, TimeDateStamp %08lX", exe, nt->FileHeader.TimeDateStamp);
+	// Maps for the decomp project's rebuilt exe and DLLs (reloc.cpp).
+	char list[2048] = {};
+	bool haveMap = false;
+	if (GetEnvironmentVariableA("FDNYTAS_MAP", list, sizeof(list)) && list[0]) {
+		std::string error;
+		haveMap = reloc::Load(list, error);
+		if (!haveMap)
+			Log("FDNYTAS_MAP: %s; no address map is used", error.c_str());
+	}
 	if (nt->FileHeader.TimeDateStamp != 0x3C88E972)
 		return false;
-	if (nt->OptionalHeader.SizeOfImage == 0x107000)
+	if (nt->OptionalHeader.SizeOfImage == 0x107000) {
+		reloc::DropExe();
 		return true;
-	// The decomp project's moved exe: same build, functions relinked into a new
-	// section. It needs the map of old to new addresses (reloc.cpp).
-	char map[MAX_PATH] = {};
-	if (!GetEnvironmentVariableA("FDNYTAS_MAP", map, sizeof(map)) || !map[0]) {
-		Log("SizeOfImage %08lX is not the original's (00107000) and FDNYTAS_MAP is not set: can't find the moved functions",
+	}
+	// A rebuilt exe: the same build, things at new places. It needs the exe's map.
+	if (!haveMap || !reloc::HasExe()) {
+		Log("SizeOfImage %08lX is not the original's (00107000) and FDNYTAS_MAP has no map for the exe: can't find the moved functions",
 			nt->OptionalHeader.SizeOfImage);
 		return false;
 	}
-	std::string path = ResolvePath(map), error;
-	if (!reloc::Load(path, error)) {
-		Log("SizeOfImage %08lX: FDNYTAS_MAP %s", nt->OptionalHeader.SizeOfImage, error.c_str());
-		return false;
-	}
-	Log("Moved exe (SizeOfImage %08lX): map %s, %u entries", nt->OptionalHeader.SizeOfImage, path.c_str(), (unsigned)reloc::Count());
+	Log("Rebuilt exe (SizeOfImage %08lX): using its address map", nt->OptionalHeader.SizeOfImage);
 	return true;
 }
 

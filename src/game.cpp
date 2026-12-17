@@ -386,7 +386,8 @@ HWND WINAPI h_GetForegroundWindow()
 // every frame is still simulated and drawn, but only ~60 a second are presented. The
 // flip comes after the game is done with the frame, so the game cannot depend on it.
 using ShowBackBuffer_t = int(__cdecl*)();
-ShowBackBuffer_t o_ShowBackBuffer;
+ShowBackBuffer_t o_ShowBackBuffer[2]; // the retail copy, a rebuilt D3DDrv's new one
+template<int C>
 int __cdecl h_ShowBackBuffer()
 {
 	if (s_mode != Mode::NONE && s_fastForward) {
@@ -396,7 +397,7 @@ int __cdecl h_ShowBackBuffer()
 			return 1;
 		s_lastPresentQpc = now;
 	}
-	return o_ShowBackBuffer();
+	return o_ShowBackBuffer[C]();
 }
 
 void InstallLateHooks()
@@ -408,13 +409,24 @@ void InstallLateHooks()
 	PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "GetForegroundWindow", (void*)h_GetForegroundWindow, (void**)&o_GetForegroundWindow);
 
 	if (auto d3d = reinterpret_cast<uint8_t*>(GetModuleHandleA("D3DDrv.dll"))) {
-		// Signature: the flip result check "cmp eax, DDERR_SURFACELOST" at +0x29.
+		// Signature: the flip result check "cmp eax, DDERR_SURFACELOST" at +0x29. In each
+		// copy that is there: the retail one, and a rebuilt D3DDrv's (FDNYTAS_MAP).
 		static const uint8_t sig[] = {0x3d, 0xc2, 0x01, 0x76, 0x88};
-		if (!memcmp(d3d + 0x4429, sig, sizeof(sig)) && MH_CreateHook(d3d + 0x4400, (void*)h_ShowBackBuffer, (void**)&o_ShowBackBuffer) == MH_OK) {
-			MH_EnableHook(d3d + 0x4400);
-			Log("Present hooked (D3DDrv Main_ShowBackBuffer %p)", d3d + 0x4400);
-		} else
-			Log("Warning: D3DDrv Main_ShowBackBuffer not recognised; fast-forward is limited to the display rate");
+		uintptr_t copies[2] = {reinterpret_cast<uintptr_t>(d3d) + 0x4400,
+			reloc::MovedRva(reinterpret_cast<HMODULE>(d3d), 0x4400, "D3DDrv Main_ShowBackBuffer")};
+		int hooked = 0;
+		for (int c = 0; c < 2; ++c) {
+			auto at = reinterpret_cast<uint8_t*>(copies[c]);
+			if (!at || !reloc::Live(copies[c], 0x2e) || memcmp(at + 0x29, sig, sizeof(sig)))
+				continue;
+			if (MH_CreateHook(at, c ? (void*)h_ShowBackBuffer<1> : (void*)h_ShowBackBuffer<0>, (void**)&o_ShowBackBuffer[c]) == MH_OK
+					&& MH_EnableHook(at) == MH_OK) {
+				Log("Present hooked (D3DDrv Main_ShowBackBuffer %p)", at);
+				++hooked;
+			}
+		}
+		if (!hooked)
+			Log("Warning: D3DDrv Main_ShowBackBuffer not recognised (a rebuilt D3DDrv needs its map in FDNYTAS_MAP); fast-forward is limited to the display rate");
 	}
 	if (auto genesis = GetModuleHandleA("Genesis.dll")) {
 		auto endFrame = GetProcAddress(genesis, "geEngine_EndFrame");
@@ -477,11 +489,18 @@ void ZeroHeap()
 	auto r = reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlReAllocateHeap"));
 	bool ok = MH_CreateHook(a, (void*)h_RtlAllocateHeap, (void**)&o_RtlAllocateHeap) == MH_OK && MH_EnableHook(a) == MH_OK;
 	ok = MH_CreateHook(r, (void*)h_RtlReAllocateHeap, (void**)&o_RtlReAllocateHeap) == MH_OK && MH_EnableHook(r) == MH_OK && ok;
-	ok = MH_CreateHook((void*)addr::CRT_malloc, (void*)h_GameMalloc<0>, (void**)&o_GameMalloc[0]) == MH_OK
-		&& MH_EnableHook((void*)addr::CRT_malloc) == MH_OK && ok;
-	if (auto moved = reloc::Moved(addr::CRT_malloc, "CRT_malloc"))
-		ok = MH_CreateHook((void*)moved, (void*)h_GameMalloc<1>, (void**)&o_GameMalloc[1]) == MH_OK
-			&& MH_EnableHook((void*)moved) == MH_OK && ok;
+	// The exe's malloc, in each copy that is there (reloc.cpp); at least one must hook.
+	bool any = false, all = true;
+	uintptr_t copies[2] = {addr::CRT_malloc, reloc::Moved(addr::CRT_malloc, "CRT_malloc")};
+	for (int c = 0; c < 2; ++c) {
+		if (!copies[c] || !reloc::Live(copies[c], 5))
+			continue;
+		bool hooked = MH_CreateHook((void*)copies[c], c ? (void*)h_GameMalloc<1> : (void*)h_GameMalloc<0>, (void**)&o_GameMalloc[c]) == MH_OK
+			&& MH_EnableHook((void*)copies[c]) == MH_OK;
+		any |= hooked;
+		all &= hooked;
+	}
+	ok = ok && any && all;
 	Log("Zero-filled heap for this session: %s", ok ? "on" : "FAILED");
 }
 
@@ -493,8 +512,8 @@ void ExecGameLineNow(const std::string& line)
 	using FromCStr_t = void(__thiscall*)(uint32_t* slot, const char*);
 	using ExecLine_t = void(__thiscall*)(void* engine, uint32_t str);
 	uint32_t str = 0;
-	reinterpret_cast<FromCStr_t>(reloc::Fn(addr::String_FromCStr))(&str, line.c_str());
-	reinterpret_cast<ExecLine_t>(reloc::Fn(addr::ScriptEngine_ExecLine))(reinterpret_cast<void*>(addr::ScriptEngine), str); // consumes str
+	reinterpret_cast<FromCStr_t>(reloc::At(addr::String_FromCStr))(&str, line.c_str());
+	reinterpret_cast<ExecLine_t>(reloc::At(addr::ScriptEngine_ExecLine))(reinterpret_cast<void*>(reloc::At(addr::ScriptEngine)), str); // consumes str
 	Log("frame %u: game line '%s'", s_frame, line.c_str());
 }
 
@@ -837,10 +856,10 @@ void PatchDefaultModeTokens()
 		for (int i = 0; i < 2; ++i) {
 			at[i] = copy ? reloc::Moved(sites[i].at, "the default video mode token") : sites[i].at;
 			auto b = reinterpret_cast<uint8_t*>(at[i]);
-			if (!at[i])
+			if (!at[i] || !reloc::Live(at[i], 8))
 				ok = false;
-			else if (b[0] != 0xc7 || b[1] != 0x44 || b[2] != 0x24 || b[3] != sites[i].disp || *reinterpret_cast<uint32_t*>(b + 4) != sites[i].was
-					|| strcmp(reinterpret_cast<const char*>(sites[i].was), sites[i].wasText)) {
+			else if (b[0] != 0xc7 || b[1] != 0x44 || b[2] != 0x24 || b[3] != sites[i].disp || *reinterpret_cast<uint32_t*>(b + 4) != reloc::At(sites[i].was)
+					|| strcmp(reinterpret_cast<const char*>(reloc::At(sites[i].was)), sites[i].wasText)) {
 				Log("can't patch the default video mode token at %08X: unexpected bytes", (unsigned)at[i]);
 				ok = false;
 			}
@@ -862,9 +881,9 @@ uint32_t __fastcall h_MainWindowInit(void* self)
 {
 	PatchDefaultModeTokens();
 	using AssignCStr_t = void(__thiscall*)(void* slot, const char* s);
-	reinterpret_cast<AssignCStr_t>(reloc::Fn(addr::String_AssignCStr))(reinterpret_cast<void*>(addr::VideoModeName), kVideoMode);
+	reinterpret_cast<AssignCStr_t>(reloc::At(addr::String_AssignCStr))(reinterpret_cast<void*>(reloc::At(addr::VideoModeName)), kVideoMode);
 	uint32_t ok = o_MainWindowInit[C](self);
-	auto mode = *reinterpret_cast<const char**>(addr::VideoModeName);
+	auto mode = *reinterpret_cast<const char**>(reloc::At(addr::VideoModeName));
 	bool exact = mode && !strcmp(mode + 0xc, kVideoMode);
 	Log("Video mode: %s%s", mode ? mode + 0xc : "?", exact ? "" : " (Warning: the driver has no 1024x768 mode; runs may not match other machines)");
 	return ok;
@@ -919,7 +938,10 @@ void Hook(uintptr_t at, T detour, T* orig, const char* name)
 template<typename T>
 void HookBoth(uintptr_t at, T d0, T d1, T* orig, const char* name)
 {
-	Hook(at, d0, &orig[0], name);
+	if (reloc::Live(at, 5))
+		Hook(at, d0, &orig[0], name);
+	else
+		Log("hook %-24s %08X: not there in this exe (blank or missing), skipped", name, (unsigned)at);
 	if (auto moved = reloc::Moved(at, name))
 		Hook(moved, d1, &orig[1], name);
 }
@@ -928,8 +950,12 @@ void HookBoth(uintptr_t at, T d0, T d1, T* orig, const char* name)
 void RedirectCall(uintptr_t at, uintptr_t callee, void* target, const char* what)
 {
 	auto p = reinterpret_cast<uint8_t*>(at);
+	if (!reloc::Live(at, 5)) {
+		Log("can't patch %s at %08X: not there in this exe", what, (unsigned)at);
+		return;
+	}
 	uintptr_t was = at + 5 + *reinterpret_cast<int32_t*>(p + 1);
-	if (p[0] != 0xE8 || (was != callee && was != reloc::Fn(callee))) {
+	if (p[0] != 0xE8 || (was != callee && was != reloc::At(callee))) {
 		Log("can't patch %s at %08X: not a call to %08X", what, (unsigned)at, (unsigned)callee);
 		return;
 	}
@@ -1011,7 +1037,7 @@ void InstallHooks()
 	if (g_cfg.skipIntro) {
 		// PlayMovie (0x485650) returns at once when this flag is set: no intro AVIs
 		// (their DirectShow full-screen playback changes the desktop resolution).
-		*reinterpret_cast<uint8_t*>(addr::MoviesDisabled) = 1;
+		*reinterpret_cast<uint8_t*>(reloc::At(addr::MoviesDisabled)) = 1;
 		Log("Intro movies skipped");
 	}
 	if (g_cfg.windowed) {
@@ -1084,7 +1110,7 @@ void OnDirectInputCreated(void* di)
 
 void* Player()
 {
-	auto g = *reinterpret_cast<uint8_t**>(addr::pGame);
+	auto g = *reinterpret_cast<uint8_t**>(reloc::At(addr::pGame));
 	if (!g)
 		return nullptr;
 	auto p = *reinterpret_cast<uint8_t**>(g + 0x30);
@@ -1094,12 +1120,12 @@ void* Player()
 	MEMORY_BASIC_INFORMATION mbi;
 	if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
 		return nullptr;
-	return *reinterpret_cast<uint32_t*>(p) == addr::Player_vtable ? p : nullptr;
+	return *reinterpret_cast<uint32_t*>(p) == reloc::At(addr::Player_vtable) ? p : nullptr;
 }
 
 int GameState()
 {
-	auto session = *reinterpret_cast<uint8_t**>(addr::pSession);
+	auto session = *reinterpret_cast<uint8_t**>(reloc::At(addr::pSession));
 	return session ? *reinterpret_cast<int*>(session + 0x6f0) : -1;
 }
 
@@ -1110,7 +1136,7 @@ void ExecGameLine(const std::string& line)
 
 bool UICursor(int& x, int& y)
 {
-	auto ui = *reinterpret_cast<uint8_t**>(addr::pUI);
+	auto ui = *reinterpret_cast<uint8_t**>(reloc::At(addr::pUI));
 	if (!ui)
 		return false;
 	x = *reinterpret_cast<int*>(ui + 0x290);
@@ -1124,14 +1150,17 @@ Mode CurrentMode() { return s_mode; }
 
 void SeedRNG(unsigned gameSeed, int64_t engineSeed)
 {
-	reinterpret_cast<void(__cdecl*)(unsigned)>(reloc::Fn(addr::MT_Seed))(gameSeed);
+	reinterpret_cast<void(__cdecl*)(unsigned)>(reloc::At(addr::MT_Seed))(gameSeed);
 	if (auto genesis = reinterpret_cast<uint8_t*>(GetModuleHandleA("Genesis.dll")))
-		*reinterpret_cast<uint32_t*>(genesis + addr::Genesis_holdrand_rva) = static_cast<uint32_t>(engineSeed);
+	{
+		auto holdrand = reloc::RelocRva(reinterpret_cast<HMODULE>(genesis), addr::Genesis_holdrand_rva);
+		*reinterpret_cast<uint32_t*>(holdrand ? holdrand : reinterpret_cast<uintptr_t>(genesis) + addr::Genesis_holdrand_rva) = static_cast<uint32_t>(engineSeed);
+	}
 }
 
 void ResetGameClock()
 {
-	reinterpret_cast<void(__fastcall*)(void*, void*)>(reloc::Fn(addr::GameClock_Reset))(reinterpret_cast<void*>(addr::GameClock), nullptr);
+	reinterpret_cast<void(__fastcall*)(void*, void*)>(reloc::At(addr::GameClock_Reset))(reinterpret_cast<void*>(reloc::At(addr::GameClock)), nullptr);
 }
 
 void Relaunch(Mode mode, const std::string& file)

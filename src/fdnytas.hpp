@@ -170,14 +170,20 @@ namespace recorder {
 	size_t Frames();
 }
 
-// reloc.cpp: the decomp project's moved exe (FDNYTAS_MAP); inactive for the original exe
+// reloc.cpp: address maps for the decomp project's moved exe and DLLs (FDNYTAS_MAP).
+// Without a map every function returns the original address (or 0 for "no second copy").
 namespace reloc {
-	bool Load(const std::string& path, std::string& error);
+	bool Load(const std::string& list, std::string& error);
 	bool Active();
+	bool HasExe();                                    // the map covers the exe
+	void DropExe();                                   // the exe is the retail one: ignore its section
 	size_t Count();
-	uintptr_t Reloc(uintptr_t old);                  // the new copy's address, or 0
-	uintptr_t Moved(uintptr_t old, const char* what); // the second site to patch, or 0 (logs why when the map is active)
-	uintptr_t Fn(uintptr_t old);                     // the address to call: relocated when mapped
+	uintptr_t Reloc(uintptr_t old);                   // exe: the old address's new place, or 0
+	uintptr_t RelocRva(HMODULE m, uintptr_t rva);     // a DLL's retail RVA -> its new address (as loaded), or 0
+	uintptr_t Moved(uintptr_t old, const char* what); // exe: a second copy to patch, or 0 (logs why it can't)
+	uintptr_t MovedRva(HMODULE m, uintptr_t rva, const char* what); // the same for a DLL
+	uintptr_t At(uintptr_t old);                      // exe code or data: where it is now (the original if unmapped)
+	bool Live(uintptr_t at, size_t n = 1);            // code is there to patch (always true without a map)
 }
 
 namespace speedrun {

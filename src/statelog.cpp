@@ -10,6 +10,23 @@
 
 namespace statelog {
 
+// The entity vtables' places now (reloc.cpp; the retail game's without a map).
+// Set once before the first world hash (WorldHash uses __try, so no statics there).
+static struct { uint32_t kProp, kPlayer, kVictim, kTrigger, kFire, kKind8; bool set; } s_vt;
+static void ResolveVtables()
+{
+	if (s_vt.set)
+		return;
+	s_vt.kProp = reloc::At(0x4e1390);
+	s_vt.kPlayer = reloc::At(0x4e1c48);
+	s_vt.kVictim = reloc::At(0x4e25b8);
+	s_vt.kTrigger = reloc::At(0x4e0df8);
+	s_vt.kFire = reloc::At(0x4e1780);
+	s_vt.kKind8 = reloc::At(0x4e1090);
+	s_vt.set = true;
+}
+
+
 static FILE* s_file;
 
 static uint32_t Fnv(const void* data, size_t n, uint32_t h = 2166136261u)
@@ -30,7 +47,7 @@ static unsigned s_dumpFirst = 1, s_dumpLast = 0, s_dumpFrame;
 static void WalkEntities(World& w)
 {
 	__try {
-		auto session = *reinterpret_cast<uint8_t**>(addr::pSession);
+		auto session = *reinterpret_cast<uint8_t**>(reloc::At(addr::pSession));
 		if (!session)
 			return;
 		auto node = *reinterpret_cast<uint8_t**>(session + 0x64);
@@ -47,13 +64,13 @@ static void WalkEntities(World& w)
 				// next heap block, which depends on the heap layout, not on the game.
 				uint32_t vt = *reinterpret_cast<uint32_t*>(e);
 				w.hash = Fnv(&vt, 4, w.hash);
-				if (vt == 0x4e1390 || vt == 0x4e1c48 || vt == 0x4e25b8)
+				if (vt == s_vt.kProp || vt == s_vt.kPlayer || vt == s_vt.kVictim)
 					w.hash = Fnv(e + 0x4c, 12, w.hash);
-				else if (vt == 0x4e0df8 || vt == 0x4e1780 || vt == 0x4e1090)
+				else if (vt == s_vt.kTrigger || vt == s_vt.kFire || vt == s_vt.kKind8)
 					w.hash = Fnv(e + 0x4c, 8, w.hash);
-				if (vt == 0x4e25b8)
+				if (vt == s_vt.kVictim)
 					w.hash = Fnv(e + 0x120, 4, w.hash);   // victim state
-				else if (vt == 0x4e1780) {
+				else if (vt == s_vt.kFire) {
 					w.hash = Fnv(e + 0x7c, 12, w.hash);   // fire centre
 					w.hash = Fnv(e + 0x70, 4, w.hash);    // fire mode
 					w.hash = Fnv(e + 0x128, 4, w.hash);   // fire intensity
@@ -77,13 +94,14 @@ static void WalkEntities(World& w)
 
 static int GameState()
 {
-	auto session = *reinterpret_cast<uint8_t**>(addr::pSession);
+	auto session = *reinterpret_cast<uint8_t**>(reloc::At(addr::pSession));
 	return session ? *reinterpret_cast<int*>(session + 0x6f0) : -1;
 }
 
 void Open(const std::string& path)
 {
 	Close();
+	ResolveVtables();
 	CreateDirectoryA((GameDirA() + "tas").c_str(), nullptr);
 	s_file = fopen(path.c_str(), "w");
 	char range[64] = {};
@@ -99,10 +117,10 @@ void Frame(uint32_t frame)
 {
 	if (!s_file)
 		return;
-	auto elapsed = *reinterpret_cast<int*>(addr::ClockElapsed);
-	auto dt = *reinterpret_cast<float*>(addr::FrameDt);
-	auto mtLeft = *reinterpret_cast<int*>(addr::MT_Left);
-	auto mtHash = Fnv(reinterpret_cast<void*>(addr::MT_State), 624 * 4);
+	auto elapsed = *reinterpret_cast<int*>(reloc::At(addr::ClockElapsed));
+	auto dt = *reinterpret_cast<float*>(reloc::At(addr::FrameDt));
+	auto mtLeft = *reinterpret_cast<int*>(reloc::At(addr::MT_Left));
+	auto mtHash = Fnv(reinterpret_cast<void*>(reloc::At(addr::MT_State)), 624 * 4);
 	float pos[3] = {}, vel[3] = {}, yaw = 0, pitch = 0, timeLeft = 0;
 	int rescued = 0;
 	if (auto p = reinterpret_cast<uint8_t*>(game::Player())) {

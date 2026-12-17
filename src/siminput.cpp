@@ -84,7 +84,7 @@ void BeginFrame(unsigned frame)
 		}
 	}
 	if (s_cursor) {
-		auto ui = *reinterpret_cast<uint8_t**>(addr::pUI);
+		auto ui = *reinterpret_cast<uint8_t**>(reloc::At(addr::pUI));
 		if (ui) {
 			// +0x288/+0x28c hold the cursor position between frames.
 			int x = *reinterpret_cast<int*>(ui + 0x288), y = *reinterpret_cast<int*>(ui + 0x28c);
