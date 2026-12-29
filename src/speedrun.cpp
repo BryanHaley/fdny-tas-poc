@@ -25,7 +25,7 @@ static const uint8_t kSpawnOrig[3] = {0x8b, 0xcd, 0xe8};
 // The site in the original copy, then in the moved exe's new copy (reloc.cpp), if any.
 static int Sites(uintptr_t old, const char* what, uintptr_t out[2])
 {
-	out[0] = old;
+	out[0] = reloc::Kept(old);
 	out[1] = reloc::Moved(old, what);
 	return out[1] ? 2 : 1;
 }
@@ -68,7 +68,7 @@ static bool SetRescueBotAt(uintptr_t startAt, uintptr_t immAt, bool enabled)
 bool SetRescueBot(bool enabled)
 {
 	// Each copy that is there (reloc.cpp): the original, and a rebuilt exe's new one.
-	bool any = SetRescueBotAt(TryStartRescue, RescueBotCtorEnable, enabled);
+	bool any = SetRescueBotAt(reloc::Kept(TryStartRescue), reloc::Kept(RescueBotCtorEnable), enabled);
 	auto start = reloc::Moved(TryStartRescue, "rescuebot TryStartRescue");
 	auto imm = reloc::Moved(RescueBotCtorEnable, "rescuebot constructor byte");
 	if (start && imm)

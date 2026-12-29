@@ -311,7 +311,7 @@ void InjectMessages()
 		return;
 	s_injecting = true;
 	for (auto& m : s_in.messages)
-		o_WndProc[0](s_hwnd, m.msg, m.wp, m.lp); // the copy the window class points at
+		o_WndProc[o_WndProc[0] ? 0 : 1](s_hwnd, m.msg, m.wp, m.lp); // the copy the window class points at
 	s_injecting = false;
 }
 
@@ -375,6 +375,8 @@ BOOL WINAPI h_PeekMessageA(MSG* msg, HWND wnd, UINT min, UINT max, UINT remove)
 
 HWND WINAPI h_GetForegroundWindow()
 {
+	if (GetEnvironmentVariableA("FDNYTAS_NOPRESENT", nullptr, 0))
+		return s_hwnd ? s_hwnd : GetForegroundWindow();
 	// Keep the game convinced it has focus during a session.
 	if (s_mode != Mode::NONE && s_hwnd)
 		return s_hwnd;
@@ -387,9 +389,33 @@ HWND WINAPI h_GetForegroundWindow()
 // flip comes after the game is done with the frame, so the game cannot depend on it.
 using ShowBackBuffer_t = int(__cdecl*)();
 ShowBackBuffer_t o_ShowBackBuffer[2]; // the retail copy, a rebuilt D3DDrv's new one
+
+// FDNYTAS_SHOTS="100,200,...": saves the finished picture of those frames as tas\shot_<frame>.bmp,
+// to compare what two builds of the game draw.
+void* s_engine;
+void TakeShot()
+{
+	static const std::string frames = [] {
+		char list[8192];
+		DWORD n = GetEnvironmentVariableA("FDNYTAS_SHOTS", list, sizeof(list));
+		return n && n < sizeof(list) ? "," + std::string(list, n) + "," : std::string();
+	}();
+	static const auto shot = reinterpret_cast<int(__cdecl*)(void*, const char*)>(GetProcAddress(GetModuleHandleA("Genesis.dll"), "geEngine_ScreenShot"));
+	if (s_mode == Mode::NONE || frames.empty() || !shot || !s_engine || frames.find("," + std::to_string(s_frame) + ",") == std::string::npos)
+		return;
+	char name[64];
+	snprintf(name, sizeof(name), "tas\\shot_%05u.bmp", s_frame);
+	if (!shot(s_engine, name))
+		Log("No picture of frame %u", s_frame);
+}
+
 template<int C>
 int __cdecl h_ShowBackBuffer()
 {
+	TakeShot();
+	static const bool hidden = GetEnvironmentVariableA("FDNYTAS_NOPRESENT", nullptr, 0) != 0;
+	if (s_mode != Mode::NONE && s_fastForward && hidden)
+		return 1;
 	if (s_mode != Mode::NONE && s_fastForward) {
 		LARGE_INTEGER now;
 		QueryPerformanceCounter(&now);
@@ -417,7 +443,7 @@ void InstallLateHooks()
 		int hooked = 0;
 		for (int c = 0; c < 2; ++c) {
 			auto at = reinterpret_cast<uint8_t*>(copies[c]);
-			if (!at || !reloc::Live(copies[c], 0x2e) || memcmp(at + 0x29, sig, sizeof(sig)))
+			if (!at || !reloc::Live(copies[c], 0x2e) || (!c && memcmp(at + 0x29, sig, sizeof(sig))))
 				continue;
 			if (MH_CreateHook(at, c ? (void*)h_ShowBackBuffer<1> : (void*)h_ShowBackBuffer<0>, (void**)&o_ShowBackBuffer[c]) == MH_OK
 					&& MH_EnableHook(at) == MH_OK) {
@@ -433,7 +459,8 @@ void InstallLateHooks()
 		p_Printf = reinterpret_cast<Printf_t>(GetProcAddress(genesis, "geEngine_Printf"));
 		if (endFrame && p_Printf) {
 			MH_CreateHook(endFrame, (void*)+[](void* engine) -> int {
-				if (g_cfg.overlay && p_Printf) {
+				s_engine = engine;
+				if (g_cfg.overlay && p_Printf && !GetEnvironmentVariableA("FDNYTAS_SHOTS", nullptr, 0)) {
 					int y = 2;
 					if (s_mode != Mode::NONE) {
 						p_Printf(engine, 2, y, "%s", StatusLine().c_str());
@@ -491,7 +518,7 @@ void ZeroHeap()
 	ok = MH_CreateHook(r, (void*)h_RtlReAllocateHeap, (void**)&o_RtlReAllocateHeap) == MH_OK && MH_EnableHook(r) == MH_OK && ok;
 	// The exe's malloc, in each copy that is there (reloc.cpp); at least one must hook.
 	bool any = false, all = true;
-	uintptr_t copies[2] = {addr::CRT_malloc, reloc::Moved(addr::CRT_malloc, "CRT_malloc")};
+	uintptr_t copies[2] = {reloc::Kept(addr::CRT_malloc), reloc::Moved(addr::CRT_malloc, "CRT_malloc")};
 	for (int c = 0; c < 2; ++c) {
 		if (!copies[c] || !reloc::Live(copies[c], 5))
 			continue;
@@ -759,6 +786,37 @@ HRESULT __stdcall h_GetDeviceData(void* self, DWORD cb, void* data, DWORD* inOut
 	return hr;
 }
 
+// Tries on a desktop nobody uses (FDNYTAS_NOPRESENT): devices that can't be had there read as idle.
+bool Unseen() { static const bool u = GetEnvironmentVariableA("FDNYTAS_NOPRESENT", nullptr, 0) != 0; return u; }
+HRESULT(__stdcall* o_Acquire)(void*);
+HRESULT(__stdcall* o_DeviceState)(void*, DWORD, void*);
+HRESULT(__stdcall* o_CoopLevel)(void*, HWND, DWORD);
+HRESULT __stdcall h_Acquire(void* d) { o_Acquire(d); return S_OK; }
+HRESULT __stdcall h_DeviceState(void* d, DWORD n, void* p)
+{
+	if (FAILED(o_DeviceState(d, n, p)))
+		memset(p, 0, n);
+	return S_OK;
+}
+HRESULT __stdcall h_CoopLevel(void* d, HWND w, DWORD f) { o_CoopLevel(d, w, f); return S_OK; }
+signed char(__stdcall* o_SoundInit)(int, int, unsigned);
+signed char __stdcall h_SoundInit(int rate, int channels, unsigned flags)
+{
+	if (auto r = o_SoundInit(rate, channels, flags))
+		return r;
+	// No sound card for a desktop nobody uses: FMOD's silent output.
+	auto set = reinterpret_cast<signed char(__stdcall*)(int)>(GetProcAddress(GetModuleHandleA("fmod.dll"), "_FSOUND_SetOutput@4"));
+	Log("sound: silent output");
+	if (set)
+		set(0);
+	return o_SoundInit(rate, channels, flags);
+}
+int WINAPI h_MessageBoxA(HWND, LPCSTR text, LPCSTR title, UINT)
+{
+	Log("MESSAGE %s: %s", title ? title : "", text ? text : "");
+	return IDOK;
+}
+
 HRESULT __stdcall h_CreateDevice(void* self, const GUID& guid, void** out, void* outer)
 {
 	HRESULT hr = o_CreateDevice(self, guid, out, outer);
@@ -767,6 +825,11 @@ HRESULT __stdcall h_CreateDevice(void* self, const GUID& guid, void** out, void*
 		s_keyboardDevice = *out;
 	if (SUCCEEDED(hr) && out && *out && !o_GetDeviceData) {
 		void** vt = *reinterpret_cast<void***>(*out);
+		if (Unseen()) {
+			MH_CreateHook(vt[7], (void*)h_Acquire, (void**)&o_Acquire); MH_EnableHook(vt[7]);
+			MH_CreateHook(vt[9], (void*)h_DeviceState, (void**)&o_DeviceState); MH_EnableHook(vt[9]);
+			MH_CreateHook(vt[13], (void*)h_CoopLevel, (void**)&o_CoopLevel); MH_EnableHook(vt[13]);
+		}
 		if (MH_CreateHook(vt[10], (void*)h_GetDeviceData, (void**)&o_GetDeviceData) == MH_OK) {
 			MH_EnableHook(vt[10]);
 			Log("DirectInput GetDeviceData hooked (%p)", vt[10]);
@@ -806,6 +869,11 @@ HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, in
 	HWND wnd = o_CreateWindowExA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
 	if (topLevel && !s_gameWindow) {
 		s_gameWindow = wnd;
+		if (GetEnvironmentVariableA("FDNYTAS_NOPRESENT", nullptr, 0)) {
+			PostMessageA(wnd, WM_ACTIVATEAPP, TRUE, 0);
+			PostMessageA(wnd, WM_ACTIVATE, WA_ACTIVE, 0);
+			PostMessageA(wnd, WM_SETFOCUS, 0, 0);
+		}
 		Log("Game window created %p (%s)", wnd, g_cfg.windowed ? "windowed 1024x768" : "as the game asked");
 	}
 	return wnd;
@@ -837,49 +905,30 @@ BOOL WINAPI h_SetWindowPos(HWND wnd, HWND after, int x, int y, int w, int h, UIN
 using MainWindowInit_t = uint32_t(__fastcall*)(void* self);
 MainWindowInit_t o_MainWindowInit[2];
 // When the cfg names a driver that does not exist (a clean install says "Primary
-// Display Driver"), DisplayModeList::AutoPickDefaultMode (0x48f0e0) takes the first
-// "d3d" driver and its first mode named like 640/480. Point its Direct3D tokens at
-// 1024/768 instead (the mov imm32 at 0x48f111 and 0x48f12d).
-void PatchDefaultModeTokens()
+// Display Driver"), DisplayModeList::AutoPickDefaultMode takes the first "d3d" driver
+// and its first mode named like 640/480. Give it that driver's 1024x768 mode instead.
+// This only needs the function's start, so it also works when it is compiled from C.
+struct ModeEntry { struct DriverEntry* driver; void* mode; const char* name; }; // name: text at +0xc
+struct DriverEntry { ModeEntry** items; int count; };
+using AutoPick_t = ModeEntry*(__fastcall*)(void* self);
+AutoPick_t o_AutoPick[2];
+template<int C>
+ModeEntry* __fastcall h_AutoPick(void* self)
 {
-	static const char w[] = "1024", h[] = "768";
-	struct Site { uintptr_t at; uint8_t disp; uintptr_t was; const char* wasText; const char* now; };
-	const Site sites[] = {{0x48f111, 0x34, 0x4e3aa0, "640", w}, {0x48f12d, 0x44, 0x4e3a94, "480", h}};
-	static bool done;
-	if (done)
-		return;
-	done = true;
-	// The original copy, then the moved exe's new copy (reloc.cpp).
-	for (int copy = 0; copy < 2; ++copy) {
-		uintptr_t at[2];
-		bool ok = true;
-		for (int i = 0; i < 2; ++i) {
-			at[i] = copy ? reloc::Moved(sites[i].at, "the default video mode token") : sites[i].at;
-			auto b = reinterpret_cast<uint8_t*>(at[i]);
-			if (!at[i] || !reloc::Live(at[i], 8))
-				ok = false;
-			else if (b[0] != 0xc7 || b[1] != 0x44 || b[2] != 0x24 || b[3] != sites[i].disp || *reinterpret_cast<uint32_t*>(b + 4) != reloc::At(sites[i].was)
-					|| strcmp(reinterpret_cast<const char*>(reloc::At(sites[i].was)), sites[i].wasText)) {
-				Log("can't patch the default video mode token at %08X: unexpected bytes", (unsigned)at[i]);
-				ok = false;
-			}
-		}
-		if (!ok)
-			continue;
-		for (int i = 0; i < 2; ++i) {
-			uint32_t v = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(sites[i].now));
-			DWORD old;
-			VirtualProtect(reinterpret_cast<void*>(at[i] + 4), 4, PAGE_EXECUTE_READWRITE, &old);
-			memcpy(reinterpret_cast<void*>(at[i] + 4), &v, 4);
-			VirtualProtect(reinterpret_cast<void*>(at[i] + 4), 4, old, &old);
-		}
+	ModeEntry* picked = o_AutoPick[C](self);
+	if (!picked || !picked->driver)
+		return picked;
+	for (int i = 0; i < picked->driver->count; ++i) {
+		ModeEntry* m = picked->driver->items[i];
+		if (m && m->name && strstr(m->name + 0xc, "1024") && strstr(m->name + 0xc, "768"))
+			return m;
 	}
+	return picked;
 }
 
 template<int C>
 uint32_t __fastcall h_MainWindowInit(void* self)
 {
-	PatchDefaultModeTokens();
 	using AssignCStr_t = void(__thiscall*)(void* slot, const char* s);
 	reinterpret_cast<AssignCStr_t>(reloc::At(addr::String_AssignCStr))(reinterpret_cast<void*>(reloc::At(addr::VideoModeName)), kVideoMode);
 	uint32_t ok = o_MainWindowInit[C](self);
@@ -938,9 +987,9 @@ void Hook(uintptr_t at, T detour, T* orig, const char* name)
 template<typename T>
 void HookBoth(uintptr_t at, T d0, T d1, T* orig, const char* name)
 {
-	if (reloc::Live(at, 5))
+	if (reloc::Live(reloc::Kept(at), 5))
 		Hook(at, d0, &orig[0], name);
-	else
+	else if (reloc::Kept(at))
 		Log("hook %-24s %08X: not there in this exe (blank or missing), skipped", name, (unsigned)at);
 	if (auto moved = reloc::Moved(at, name))
 		Hook(moved, d1, &orig[1], name);
@@ -1031,7 +1080,8 @@ void InstallHooks()
 	HOOK_BOTH(addr::GameControls_WasPressed, Control_t, h_WasPressed, o_WasPressed, "GameControls_WasPressed");
 	HOOK_BOTH(addr::GameControls_WasReleased, Control_t, h_WasReleased, o_WasReleased, "GameControls_WasReleased");
 	HOOK_BOTH(addr::GameControls_GetAxis, Axis_t, h_GetAxis, o_GetAxis, "GameControls_GetAxis");
-	RedirectCall(addr::SoundPlay_RandCall, addr::MT_GenFloat01, (void*)AudioRandFloat, "Sound RNG call");
+	if (auto kept = reloc::Kept(addr::SoundPlay_RandCall))
+		RedirectCall(kept, addr::MT_GenFloat01, (void*)AudioRandFloat, "Sound RNG call");
 	if (auto moved = reloc::Moved(addr::SoundPlay_RandCall, "Sound RNG call"))
 		RedirectCall(moved, addr::MT_GenFloat01, (void*)AudioRandFloat, "Sound RNG call");
 	if (g_cfg.skipIntro) {
@@ -1040,6 +1090,16 @@ void InstallHooks()
 		*reinterpret_cast<uint8_t*>(reloc::At(addr::MoviesDisabled)) = 1;
 		Log("Intro movies skipped");
 	}
+	if (Unseen())
+		if (!PatchIAT(GetModuleHandleA(nullptr), "fmod.dll", "_FSOUND_Init@12", (void*)h_SoundInit, (void**)&o_SoundInit)) {
+			// A build that loads FMOD when it needs it
+			auto fmod = LoadLibraryA("fmod.dll");
+			if (auto init = fmod ? GetProcAddress(fmod, "_FSOUND_Init@12") : nullptr)
+				if (MH_CreateHook((void*)init, (void*)h_SoundInit, (void**)&o_SoundInit) == MH_OK)
+					MH_EnableHook((void*)init);
+		}
+	if (Unseen())
+		PatchIAT(GetModuleHandleA(nullptr), "USER32.dll", "MessageBoxA", (void*)h_MessageBoxA, nullptr);
 	if (g_cfg.windowed) {
 		// CreateWindowExA is called by the exe; SetWindowPos by Drivers\D3DDrv.dll, which is
 		// loaded later, so hook the API itself.
@@ -1050,6 +1110,7 @@ void InstallHooks()
 		if (MH_CreateHook(swp, (void*)h_SetWindowPos, (void**)&o_SetWindowPos) == MH_OK)
 			MH_EnableHook(swp);
 		HOOK_BOTH(addr::MainWindow_Init, MainWindowInit_t, h_MainWindowInit, o_MainWindowInit, "MainWindow_Init");
+		HOOK_BOTH(addr::AutoPickDefaultMode, AutoPick_t, h_AutoPick, o_AutoPick, "AutoPickDefaultMode");
 		HookApi("user32.dll", "ChangeDisplaySettingsExA", (void*)h_CDSExA, (void**)&o_CDSExA);
 		HookApi("user32.dll", "ChangeDisplaySettingsExW", (void*)h_CDSExW, (void**)&o_CDSExW);
 		HookApi("user32.dll", "ChangeDisplaySettingsA", (void*)h_CDSA, (void**)&o_CDSA);

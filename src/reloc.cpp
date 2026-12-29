@@ -41,6 +41,7 @@ struct ModuleMap {
 
 static std::map<std::string, ModuleMap> s_maps; // lower-case module file name ("" = the exe)
 static size_t s_count;
+static bool s_replaced;                      // the exe has no original copy: a line "replaced" in its map
 static const ModuleMap* s_exe;               // fast path for the exe
 
 static std::string Lower(std::string s)
@@ -83,6 +84,10 @@ static bool LoadFile(const std::string& path, std::string module, std::string& e
 		auto first = line.find_first_not_of(" \t\r");
 		if (first == std::string::npos || line[first] == '#')
 			continue;
+		if (line.compare(first, 8, "replaced") == 0) {
+			s_replaced = true;
+			continue;
+		}
 		if (line[first] == '[') {
 			auto close = line.find(']', first);
 			if (close == std::string::npos) {
@@ -221,7 +226,7 @@ uintptr_t Moved(uintptr_t old, const char* what)
 		Log("can't patch %s at %08X: no relocated site (compiled from C, or not in the map)", what, (unsigned)old);
 		return 0;
 	}
-	return r == old ? 0 : r;
+	return r == old && !s_replaced ? 0 : r;
 }
 
 uintptr_t MovedRva(HMODULE m, uintptr_t rva, const char* what)
@@ -244,8 +249,12 @@ uintptr_t At(uintptr_t old)
 	return r ? r : old;
 }
 
+uintptr_t Kept(uintptr_t old) { return s_exe && s_replaced ? 0 : old; }
+
 bool Live(uintptr_t at, size_t n)
 {
+	if (!at)
+		return false;
 	if (s_maps.empty())
 		return true; // the retail game: as before
 	MEMORY_BASIC_INFORMATION mbi;

@@ -25,6 +25,7 @@ The decomp project rebuilds FDNYFirefighter.exe, D3DDrv.dll and Genesis.dll with
 - **Lookup.** The greatest label at or below the address, in the same retail section (the retail section tables are built in), at the same offset; inside a function marked `c` (compiled from C) only its start maps. Unmapped addresses stay where they were.
 - **What follows the map:** every hook and patch, every game function the DLL calls, and every game address it reads (globals, objects, vtables, strings, Genesis's RNG seed).
 - **Both copies.** The moved exe keeps its original code in place (pointers in data still reach it), so code hooks and patches go to both copies, each detour calling its own copy's trampoline. The moved DLLs blank their original code with int3 and export the new copies: a copy that is missing or blank is skipped. Mid-function sites are byte-checked in each copy; a failure logs "can't patch X at Y" and goes on.
+- **Nothing original left.** A line `replaced` in the exe's part of the map says the exe was linked from source alone, so whatever is at the old addresses is something else. Only the mapped places are then hooked and patched.
 - **The exe needs its map** when its SizeOfImage isn't the retail 0x107000 (TimeDateStamp must still be 0x3C88E972); without one it stays a plain proxy and the log says why. With the retail exe, the exe's map section is ignored; DLL sections still apply.
 - Genesis needs no map today: its hooks go through exports, and its data doesn't move.
 

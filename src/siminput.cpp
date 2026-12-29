@@ -11,6 +11,8 @@
 //   wm|wld|wlu <x> <y>    post WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP
 //   cursor <x> <y>        move the menu cursor to (x, y) over the next frames
 //                         (closed loop on the game's cursor, like a hand would)
+//   wk <vk>               post WM_KEYDOWN / WM_KEYUP for a virtual key
+//   wc <char>             post WM_CHAR
 //   end                   stop recording and save (then exit with FDNYTAS_EXIT=1)
 #include "fdnytas.hpp"
 #include <fstream>
@@ -75,6 +77,12 @@ void BeginFrame(unsigned frame)
 		else if (e.op == "bu") s_mouse.push_back({(DWORD)(12 + e.a), 0});
 		else if (e.op == "cursor") { s_cursor = true; s_cx = e.a; s_cy = e.b; }
 		else if (e.op == "end") s_end = true;
+		else if (e.op == "wk" || e.op == "wc") {
+			if (HWND w = game::Window()) {
+				if (e.op == "wc") PostMessageA(w, WM_CHAR, e.a, 1);
+				else { PostMessageA(w, WM_KEYDOWN, e.a, 1); PostMessageA(w, WM_KEYUP, e.a, 0xC0000001); }
+			}
+		}
 		// Window mouse messages, as a real mouse also sends them: wm x y (move),
 		// wld/wlu x y (left button down/up).
 		else if (e.op == "wm" || e.op == "wld" || e.op == "wlu") {

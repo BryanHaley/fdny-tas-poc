@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#define FDNYTAS_VERSION "0.4.0"
+#define FDNYTAS_VERSION "0.5.0"
 
 // ---------------------------------------------------------------------------
 // Game addresses (FDNYFirefighter.exe v2.03, fixed image base 0x400000).
@@ -24,6 +24,7 @@ namespace addr {
 	constexpr uintptr_t Engine_RenderFrame    = 0x499e60; // thiscall(engine)
 	constexpr uintptr_t Engine_WndProc        = 0x4996c0; // stdcall WNDPROC
 	constexpr uintptr_t MainWindow_Init       = 0x4998b0; // fastcall(this): creates the window, picks the video mode
+	constexpr uintptr_t AutoPickDefaultMode   = 0x48f0e0; // fastcall(DisplayModeList*) -> ModeEntry*
 	constexpr uintptr_t VideoModeName         = 0x502a8c; // String*: [VIDEO] Mode cvar ("640x480")
 	constexpr uintptr_t String_AssignCStr     = 0x401d80; // thiscall(String** slot, const char*)
 	constexpr uintptr_t GameControls_IsDown   = 0x438480; // thiscall(ctrls, String*) -> bool
@@ -183,6 +184,7 @@ namespace reloc {
 	uintptr_t Moved(uintptr_t old, const char* what); // exe: a second copy to patch, or 0 (logs why it can't)
 	uintptr_t MovedRva(HMODULE m, uintptr_t rva, const char* what); // the same for a DLL
 	uintptr_t At(uintptr_t old);                      // exe code or data: where it is now (the original if unmapped)
+	uintptr_t Kept(uintptr_t old);                    // exe: the original copy, or 0 when the map says it is replaced
 	bool Live(uintptr_t at, size_t n = 1);            // code is there to patch (always true without a map)
 }
 
