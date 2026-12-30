@@ -13,6 +13,7 @@
 //                         (closed loop on the game's cursor, like a hand would)
 //   wk <vk>               post WM_KEYDOWN / WM_KEYUP for a virtual key
 //   wc <char>             post WM_CHAR
+//   wr <vk>               post WM_KEYDOWN / WM_CHAR as the repeats of a held key
 //   end                   stop recording and save (then exit with FDNYTAS_EXIT=1)
 #include "fdnytas.hpp"
 #include <fstream>
@@ -81,6 +82,12 @@ void BeginFrame(unsigned frame)
 			if (HWND w = game::Window()) {
 				if (e.op == "wc") PostMessageA(w, WM_CHAR, e.a, 1);
 				else { PostMessageA(w, WM_KEYDOWN, e.a, 1); PostMessageA(w, WM_KEYUP, e.a, 0xC0000001); }
+			}
+		}
+		else if (e.op == "wr") {
+			if (HWND w = game::Window()) {
+				PostMessageA(w, WM_KEYDOWN, e.a, 0x40000001);
+				PostMessageA(w, WM_CHAR, e.a, 0x40000001);
 			}
 		}
 		// Window mouse messages, as a real mouse also sends them: wm x y (move),

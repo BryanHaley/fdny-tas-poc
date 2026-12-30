@@ -44,6 +44,7 @@ add_library (fdnytas SHARED
 	src/recorder.cpp
 	src/statelog.cpp
 	src/profiles.cpp
+	src/missions.cpp
 	src/siminput.cpp
 	src/speedrun.cpp
 	src/reloc.cpp

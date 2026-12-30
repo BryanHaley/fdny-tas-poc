@@ -6,12 +6,15 @@
 // commands, each movement frame becomes a FrameInput for the game hooks.
 #include "fdnytas.hpp"
 #include <hltas.hpp>
+#include <fstream>
 #include <sstream>
 #include <cmath>
 #include <algorithm>
 #include <unordered_set>
 
 namespace tas {
+
+static void CheckData();
 
 static HLTAS::Input input;
 static std::string scriptPath;
@@ -199,6 +202,13 @@ static std::string RunCommands(const std::string& commands, FrameInput* out, boo
 				auto e = speedrun::SetSpawns(map, list);
 				if (!e.empty()) Log("%s", e.c_str());
 			}
+		} else if (op == "missions") {
+			// Done before the game reads its list (missions.cpp), so only from the first framebulk.
+			if (!(ss >> a)) return "missions needs a list of maps";
+			auto e = missions::Check(a);
+			if (!e.empty()) return e;
+			if (ev && currentFramebulk && a != missions::List())
+				Log("Warning: missions only works in the first framebulk");
 		} else if (IsGameVerb(op)) {
 			// The game's own console/script verbs (loadmap, difficulty, set, ...),
 			// like hltas field-8 console commands.
@@ -294,9 +304,64 @@ bool Load(const std::string& path, std::string& err)
 	}
 
 	totalFramebulks = input.GetFrames().size();
+	CheckData();
 	Log("Loaded %s: %u framebulks, seed %u %lld, load_command '%s'", scriptPath.c_str(),
 		(unsigned)totalFramebulks, sharedSeed, (long long)nonSharedSeed, loadCommand.c_str());
 	return true;
+}
+
+// The missions and the profiles are needed before the first frame, when the rest is loaded.
+std::string ReadStartCommand(const std::string& path, const std::string& name)
+{
+	std::ifstream f(ResolvePath(path));
+	std::string line;
+	while (std::getline(f, line)) {
+		if (line.compare(0, 2, "//") == 0 || std::count(line.begin(), line.end(), '|') < 7)
+			continue;
+		size_t at = 0;
+		for (int i = 0; i < 7; ++i)
+			at = line.find('|', at) + 1;
+		std::istringstream commands(line.substr(at));
+		std::string c;
+		while (std::getline(commands, c, ';')) {
+			std::istringstream ss(c);
+			std::string op, a;
+			if (ss >> op >> a && op == name)
+				return a;
+		}
+		break;
+	}
+	return "";
+}
+
+// Says when a script was recorded with another game: it may not play the same.
+static void CheckData()
+{
+	std::string comments;
+	for (auto& f : input.GetFrames()) {
+		comments += f.Comments + "\n";
+		if (f.IsMovement())
+			break;
+	}
+	auto differs = [&](const char* name, const std::string& now) {
+		std::istringstream ss(comments);
+		std::string word, value;
+		while (ss >> word)
+			if (word == name && ss >> value && value != "?" && value != now) {
+				Log("Warning: %s is %s now, but was %s when this was recorded", name, now.c_str(), value.c_str());
+				return true;
+			}
+		return false;
+	};
+	char exe[MAX_PATH];
+	GetModuleFileNameA(nullptr, exe, MAX_PATH);
+	differs("exe_sha1", FileSha1(exe));
+	differs("genesis_sha1", FileSha1(GameDirA() + "Genesis.dll"));
+	if (differs("data_sha1", DataSha1()))
+		game::SetStatus("This was recorded with other game data. It may not play the same.");
+	if (comments.find("Recorded with") != std::string::npos && ReadStartCommand(scriptPath, "missions").empty())
+		Log("Warning: this recording doesn't say which missions the game had. If it goes to another level than it should,"
+			" put a missions command in its first framebulk.");
 }
 
 void SetStartFramebulk(size_t n) { startFramebulk = n; }

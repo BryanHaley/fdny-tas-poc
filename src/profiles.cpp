@@ -3,8 +3,12 @@
 // goes to tas\_session_saves\ instead, which is reset when the session's process
 // starts:
 //   load_command menu / newgame ... -> empty (the game creates default profiles)
-//   load_command load <name>        -> a copy of tas\profiles\<name>\
+//   load_command load <name>        -> a copy of <name>\ beside the script, or of tas\profiles\<name>\
 // so every run starts from the same profiles and the real ones are left alone.
+// The game's settings (FDNYFirefighter.cfg) are a copy there too, for the same reason.
+//
+// A recording has a folder of its own with all it needs to play in another copy of the game:
+// the script, its state log, Saves\ (what it started with) and the settings.
 #include "fdnytas.hpp"
 #include <MinHook.h>
 #include <fstream>
@@ -15,6 +19,7 @@ namespace profiles {
 static bool s_active;
 static std::string s_dir;       // "<game>\tas\_session_saves\"
 static std::string s_savesAbs;  // "<game>\saves\" lower-case
+static const char kSettings[] = "fdnyfirefighter.cfg";
 
 static decltype(&::CreateFileA) o_CreateFileA;
 static decltype(&::CreateDirectoryA) o_CreateDirectoryA;
@@ -31,6 +36,8 @@ static std::string Redirect(const char* path)
 	std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return (char)tolower(c); });
 	std::replace(lower.begin(), lower.end(), '/', '\\');
 	size_t skip;
+	if (lower == kSettings || lower == s_savesAbs.substr(0, s_savesAbs.size() - 6) + kSettings)
+		return s_dir + kSettings;
 	if (lower.compare(0, 2, ".\\") == 0)
 		lower = lower.substr(2), p = p.substr(2);
 	if (lower.compare(0, 6, "saves\\") == 0 || lower == "saves")
@@ -97,6 +104,20 @@ static void Hook(const char* name, void* detour, void** orig)
 		MH_EnableHook(target);
 }
 
+static int CopyProfiles(const std::string& from, const std::string& to)
+{
+	int n = 0;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA((from + "*.rb").c_str(), &fd);
+	if (h != INVALID_HANDLE_VALUE) {
+		do {
+			n += CopyFileA((from + fd.cFileName).c_str(), (to + fd.cFileName).c_str(), FALSE) ? 1 : 0;
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+	return n;
+}
+
 bool Prepare(Mode mode, const std::string& file, std::string& loadName)
 {
 	auto game = GameDirA();
@@ -116,22 +137,40 @@ bool Prepare(Mode mode, const std::string& file, std::string& loadName)
 		FindClose(h);
 	}
 
-	std::string cmd = mode == Mode::PLAYBACK ? ReadLoadCommand(ResolvePath(file)) : g_cfg.recordLoad;
+	auto script = ResolvePath(file);
+	auto folder = script.substr(0, script.find_last_of("\\/") + 1);
+	if (mode == Mode::RECORDING)
+		for (size_t at = game.size(); (at = folder.find_first_of("\\/", at)) != std::string::npos; ++at)
+			CreateDirectoryA(folder.substr(0, at).c_str(), nullptr);
+	std::string cmd = mode == Mode::PLAYBACK ? ReadLoadCommand(script) : g_cfg.recordLoad;
 	loadName.clear();
 	if (cmd.compare(0, 5, "load ") == 0) {
 		loadName = cmd.substr(5);
-		auto src = game + "tas\\profiles\\" + loadName + "\\";
-		int n = 0;
-		h = FindFirstFileA((src + "*.rb").c_str(), &fd);
-		if (h != INVALID_HANDLE_VALUE) {
-			do {
-				n += CopyFileA((src + fd.cFileName).c_str(), (s_dir + fd.cFileName).c_str(), FALSE) ? 1 : 0;
-			} while (FindNextFileA(h, &fd));
-			FindClose(h);
-		}
+		auto src = folder + loadName + "\\";
+		int n = mode == Mode::PLAYBACK ? CopyProfiles(src, s_dir) : 0;
+		if (!n)
+			n = CopyProfiles(src = game + "tas\\profiles\\" + loadName + "\\", s_dir);
 		Log("profiles: copied %d profile files from %s", n, src.c_str());
 		if (!n)
 			return false;
+		if (mode == Mode::RECORDING) {
+			CreateDirectoryA((folder + kRecordedProfiles).c_str(), nullptr);
+			CopyProfiles(s_dir, folder + kRecordedProfiles + "\\");
+		}
+	}
+
+	// Of the settings only these two change how a run goes. The rest is up to whoever plays it.
+	CopyFileA((game + kSettings).c_str(), (s_dir + kSettings).c_str(), FALSE);
+	if (mode == Mode::RECORDING) {
+		CopyFileA((game + kSettings).c_str(), (folder + "FDNYFirefighter.cfg").c_str(), FALSE);
+		CopyFileA((game + "fdnytas.ini").c_str(), (folder + "fdnytas.ini").c_str(), FALSE);
+	} else if (GetFileAttributesA((folder + kSettings).c_str()) != INVALID_FILE_ATTRIBUTES && _stricmp(folder.c_str(), game.c_str())) {
+		for (auto name : {"ImADeveloper", "SkipMenus"}) {
+			char value[16] = {};
+			GetPrivateProfileStringA("DEBUG", name, "false", value, sizeof(value), (folder + kSettings).c_str());
+			WritePrivateProfileStringA("DEBUG", name, (std::string(" ") + value).c_str(), (s_dir + kSettings).c_str());
+		}
+		WritePrivateProfileStringA(nullptr, nullptr, nullptr, (s_dir + kSettings).c_str());
 	}
 
 	Hook("CreateFileA", (void*)h_CreateFileA, (void**)&o_CreateFileA);

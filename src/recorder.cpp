@@ -2,10 +2,10 @@
 // turn, window messages) and writes it as an .fdnytas script with HLTAS::Input.
 #include "fdnytas.hpp"
 #include <hltas.hpp>
-#include <wincrypt.h>
 #include <map>
 #include <sstream>
 #include <cstdio>
+#include <cstring>
 
 namespace recorder {
 
@@ -15,7 +15,8 @@ static HLTAS::Input s_out;
 static HLTAS::Frame s_pending;      // framebulk being extended
 static bool s_havePending;
 static std::string s_pendingState; // state commands of the pending bulk
-static size_t s_frames;
+static size_t s_frames, s_bulks;
+static FILE* s_file; // each framebulk is written when it is over, so little is lost whatever happens to the game
 static std::string s_header;        // comments for the first framebulk
 
 // Per-frame capture.
@@ -25,38 +26,6 @@ static bool s_yawSet, s_pitchSet;
 static float s_yaw, s_pitch;
 static std::vector<std::string> s_cmds;
 static std::map<std::string, bool> s_prevHeld;
-
-static std::string Sha1(const std::string& path)
-{
-	std::string out = "?";
-	FILE* f = fopen(path.c_str(), "rb");
-	if (!f)
-		return out;
-	HCRYPTPROV prov;
-	HCRYPTHASH hash;
-	if (CryptAcquireContextA(&prov, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) {
-		if (CryptCreateHash(prov, CALG_SHA1, 0, 0, &hash)) {
-			uint8_t buf[65536];
-			size_t n;
-			while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
-				CryptHashData(hash, buf, (DWORD)n, 0);
-			BYTE digest[20];
-			DWORD len = sizeof(digest);
-			if (CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0)) {
-				out.clear();
-				char hex[3];
-				for (DWORD i = 0; i < len; ++i) {
-					sprintf(hex, "%02x", digest[i]);
-					out += hex;
-				}
-			}
-			CryptDestroyHash(hash);
-		}
-		CryptReleaseContext(prov, 0);
-	}
-	fclose(f);
-	return out;
-}
 
 static unsigned BumpRerecords()
 {
@@ -68,9 +37,26 @@ static unsigned BumpRerecords()
 
 static void FlushPending()
 {
-	if (s_havePending) {
-		s_out.PushFrame(s_pending);
-		s_havePending = false;
+	if (!s_havePending)
+		return;
+	s_havePending = false;
+	s_out.ClearFrames();
+	s_out.PushFrame(s_pending);
+	static char text[1 << 16];
+	auto e = s_out.ToString(text, sizeof(text));
+	if (e.Code != HLTAS::ErrorCode::OK) {
+		Log("Could not write a framebulk of the recording: %s", HLTAS::GetErrorMessage(e).c_str());
+		return;
+	}
+	// The first has the properties before it
+	const char* lines = text;
+	if (s_bulks++) {
+		lines = strstr(text, "\nframes\n");
+		lines = lines ? lines + strlen("\nframes\n") : text;
+	}
+	if (s_file) {
+		fputs(lines, s_file);
+		fflush(s_file);
 	}
 }
 
@@ -82,15 +68,22 @@ void Start(const std::string& path, const std::string& frametime, unsigned seed,
 	s_out.SetProperty("seed", std::to_string(seed) + " " + std::to_string(engineSeed));
 	// Recordings start from boot: menu, or load <profile set> (newgame would need
 	// the menu driver to run while recording, so it is recorded as menu).
-	std::string load = g_cfg.recordLoad.compare(0, 5, "load ") == 0 ? g_cfg.recordLoad : "menu";
-	if (load != g_cfg.recordLoad)
+	std::string load = g_cfg.recordLoad.compare(0, 5, "load ") == 0 ? std::string("load ") + profiles::kRecordedProfiles : "menu";
+	if (load == "menu" && load != g_cfg.recordLoad)
 		Log("RecordLoad '%s' is recorded as 'menu' (the menus are part of the recording)", g_cfg.recordLoad.c_str());
 	s_out.SetProperty("load_command", load);
 	auto demo = path.substr(path.find_last_of("\\/") + 1);
 	demo = demo.substr(0, demo.find('.'));
 	s_out.SetProperty("demo", demo);
 	s_havePending = false;
-	s_frames = 0;
+	s_frames = s_bulks = 0;
+	s_file = fopen(path.c_str(), "wb");
+	if (s_file) {
+		g_cfg.lastRecording = path;
+		WritePrivateProfileStringA("stats", "LastRecording", path.c_str(), (GameDirA() + "fdnytas.ini").c_str());
+	} else {
+		Log("Could not write %s", path.c_str());
+	}
 	s_prevHeld.clear();
 
 	char exe[MAX_PATH];
@@ -100,20 +93,17 @@ void Start(const std::string& path, const std::string& frametime, unsigned seed,
 	char date[64];
 	sprintf(date, "%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
 	s_header = std::string(" Recorded with fdnytas " FDNYTAS_VERSION " on ") + date
-		+ "\n exe_sha1 " + Sha1(exe)
-		+ "\n genesis_sha1 " + Sha1(GameDirA() + "Genesis.dll")
+		+ "\n exe_sha1 " + FileSha1(exe)
+		+ "\n genesis_sha1 " + FileSha1(GameDirA() + "Genesis.dll")
+		+ "\n data_sha1 " + DataSha1()
 		+ "\n rerecords " + std::to_string(BumpRerecords());
 	s_active = true;
-	// The category settings this recording is made under, as commands on frame 0.
-	s_cmds.clear();
-	for (auto& c : g_cfg.recordStart) {
-		s_cmds.push_back(c);
-		std::istringstream ss(c);
-		std::string op, a, b;
-		ss >> op >> a >> b;
-		if (op == "rescuebot") speedrun::SetRescueBot(a != "0");
-		else if (op == "spawns") speedrun::SetSpawns(a, b);
-	}
+	// What this recording is made with, as commands on frame 0: the missions (always, so
+	// that it plays the same with another thegame.lev), and the category settings.
+	s_cmds = g_cfg.speedrun;
+	speedrun::Run(s_cmds);
+	if (!missions::List().empty())
+		s_cmds.insert(s_cmds.begin(), "missions " + missions::List());
 	BeginFrame();
 }
 
@@ -146,28 +136,39 @@ void OnWasReleased(const std::string& name, bool v)
 	s_wasReleased[name] = s_wasReleased[name] || v;
 }
 
+// The turn that playback makes to get to an angle (h_GetAxis).
+static float Turn(float target, float base)
+{
+	return game::Wrap180(target - base);
+}
+
 void OnAxis(const std::string& name, float v, float base, bool basePresent)
 {
-	if (name == "STEER_YAW" || name == "STEER_PITCH") {
-		bool& set = name == "STEER_YAW" ? s_yawSet : s_pitchSet;
-		float& out = name == "STEER_YAW" ? s_yaw : s_pitch;
-		// First query of the frame decides, like playback.
-		if (!set && basePresent && v != 0.f) {
+	// The view is written as the angle it gets, and the first query of the frame decides,
+	// like playback.
+	if ((name == "STEER_YAW" || name == "STEER_PITCH") && basePresent) {
+		bool isYaw = name == "STEER_YAW";
+		bool& set = isYaw ? s_yawSet : s_pitchSet;
+		if (set || v == 0.f || s_axes.count(name))
+			return;
+		float angle = static_cast<float>(static_cast<double>(base) + v);
+		// The turn that playback makes from it has to end at the same angle. It doesn't for
+		// half a turn in one frame, nor always near 0: then the turn itself is written.
+		if (static_cast<float>(static_cast<double>(base) + Turn(angle, base)) == angle) {
 			set = true;
-			out = static_cast<float>(static_cast<double>(base) + v);
+			(isYaw ? s_yaw : s_pitch) = angle;
+			return;
 		}
-		return;
 	}
+	// With the fire truck there is no player to turn, so its aim is a turn too.
 	if (!s_axes.count(name))
 		s_axes[name] = v;
 }
 
 void OnMessage(UINT msg, WPARAM wp, LPARAM lp)
 {
-	// The game reads the mouse, and its controls, through DirectInput; those are
-	// recorded from the control answers. Window messages only matter for keys
-	// (text entry), and auto-repeats are left out: they are not the player's input.
-	if (!s_active || (lp & (1 << 30)) && (msg == WM_KEYDOWN || msg == WM_CHAR))
+	// Only what reaches the game (h_WndProc): keys, without the repeats of a held one.
+	if (!s_active)
 		return;
 	switch (msg) {
 	case WM_KEYDOWN: s_cmds.push_back("kdown " + NameFromVK((int)wp)); return;
@@ -294,12 +295,11 @@ void Stop()
 		return;
 	s_active = false;
 	FlushPending();
-	CreateDirectoryA((GameDirA() + "tas").c_str(), nullptr);
-	auto e = s_out.Save(s_path);
-	if (e.Code == HLTAS::ErrorCode::OK)
-		Log("Recording saved: %s (%u frames, %u framebulks)", s_path.c_str(), (unsigned)s_frames, (unsigned)s_out.GetFrames().size());
-	else
-		Log("Could not save the recording to %s: %s", s_path.c_str(), HLTAS::GetErrorMessage(e).c_str());
+	if (!s_file)
+		return;
+	fclose(s_file);
+	s_file = nullptr;
+	Log("Recording saved: %s (%u frames, %u framebulks)", s_path.c_str(), (unsigned)s_frames, (unsigned)s_bulks);
 }
 
 } // namespace recorder

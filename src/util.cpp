@@ -1,4 +1,6 @@
 #include "fdnytas.hpp"
+#include <random>
+#include <wincrypt.h>
 #include <cstdio>
 #include <cstdarg>
 #include <mutex>
@@ -120,13 +122,30 @@ static int IniKey(const char* key, int def, const std::string& path)
 	return vk;
 }
 
+std::string NewRecording()
+{
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+	char name[40];
+	sprintf(name, "%04d%02d%02d_%02d%02d%02d_%08X", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, (unsigned)std::random_device()());
+	return ResolvePath(g_cfg.recordFolder) + "\\" + name + "\\" + name + ".fdnytas";
+}
+
+std::string ScriptToPlay()
+{
+	auto exists = [](const std::string& path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; };
+	return exists(ResolvePath(g_cfg.script)) || !exists(g_cfg.lastRecording) ? g_cfg.script : g_cfg.lastRecording;
+}
+
 static const char kDefaultIni[] =
 	"; fdnytas settings. Paths are relative to the game folder.\r\n"
 	"[fdnytas]\r\n"
-	"; Script played by the Play hotkey.\r\n"
+	"; Script played by the Play hotkey. While it doesn't exist, that plays the last recording.\r\n"
 	"Script=tas\\run.fdnytas\r\n"
-	"; File written by the Record hotkey.\r\n"
-	"RecordFile=tas\\recording.fdnytas\r\n"
+	"; Where the Record hotkey puts recordings. Each gets a folder of its own, named after the time and a random number\r\n"
+	"; (20261003_134526_DEADBEEF), with the script, its state log, the profiles it starts with and the settings: all that\r\n"
+	"; another copy of the game needs to play it.\r\n"
+	"RecordFolder=tas\\recordings\r\n"
 	"; Frametime used while recording (whole milliseconds, 0.017 to 0.1).\r\n"
 	"RecordFrametime=0.017\r\n"
 	"; Start state for recordings: menu (fresh profiles), or load <name> (profiles from tas\\profiles\\<name>\\).\r\n"
@@ -148,8 +167,14 @@ static const char kDefaultIni[] =
 	"StateLog=1\r\n"
 	"\r\n"
 	"[speedrun]\r\n"
-	"; Category settings for recordings (scripts set their own with the rescuebot/spawns commands).\r\n"
-	"; RescueBot=0 turns the RescueBot off. Spawns_<map>=s,s,... pins victim spawn spots (0 = origin, 1..N = alt spots, x = RNG).\r\n"
+	"; The rules of speedruns. They count for normal play and for recordings, which say so in their first frame.\r\n"
+	"; A script that is played always gets the ones it was made with.\r\n"
+	"; FixedVictims=1: every victim is always at the same place (those of Rescue% runs), instead of a random one.\r\n"
+	"FixedVictims=1\r\n"
+	"; SkipHoseMissions=1: leaves out the four missions with the fire truck.\r\n"
+	"SkipHoseMissions=1\r\n"
+	"; RescueBot=0 turns the RescueBot off. Spawns_<map>=s,s,... gives a map's victims other places than FixedVictims\r\n"
+	"; (0 = where the level has them, 1..N = alternate spots, x = random), or off.\r\n"
 	"RescueBot=1\r\n"
 	"\r\n"
 	"; Key names: A-Z, 0-9, F1-F12, ESCAPE, PAUSE, NUMPAD0-9, ... or 0x hex virtual-key codes.\r\n"
@@ -176,12 +201,18 @@ void LoadConfig()
 		}
 	}
 	g_cfg.script = IniStr("fdnytas", "Script", g_cfg.script, path);
-	g_cfg.recordFile = IniStr("fdnytas", "RecordFile", g_cfg.recordFile, path);
+	g_cfg.recordFolder = IniStr("fdnytas", "RecordFolder", g_cfg.recordFolder, path);
+	g_cfg.lastRecording = IniStr("stats", "LastRecording", "", path);
 	g_cfg.recordFrametime = IniStr("fdnytas", "RecordFrametime", g_cfg.recordFrametime, path);
-	// [speedrun]: category settings a recording starts with (RescueBot=0, Spawns_<map>=s,s,...).
-	g_cfg.recordStart.clear();
+	// [speedrun]: Spawns_<map> replaces what FixedVictims has for that map.
+	g_cfg.speedrun.clear();
+	g_cfg.skipHose = GetPrivateProfileIntA("speedrun", "SkipHoseMissions", 1, path.c_str()) != 0;
+	if (GetPrivateProfileIntA("speedrun", "FixedVictims", 1, path.c_str()) != 0)
+		for (auto& map : speedrun::fixedVictims)
+			if (IniStr("speedrun", ("Spawns_" + map.first).c_str(), "", path).empty())
+				g_cfg.speedrun.push_back("spawns " + map.first + " " + map.second);
 	if (GetPrivateProfileIntA("speedrun", "RescueBot", 1, path.c_str()) == 0)
-		g_cfg.recordStart.push_back("rescuebot 0");
+		g_cfg.speedrun.push_back("rescuebot 0");
 	{
 		char keys[4096] = {};
 		GetPrivateProfileStringA("speedrun", nullptr, "", keys, sizeof(keys), path.c_str());
@@ -193,7 +224,7 @@ void LoadConfig()
 			std::string list = v;
 			list.erase(std::remove(list.begin(), list.end(), ' '), list.end());
 			if (!list.empty())
-				g_cfg.recordStart.push_back(std::string("spawns ") + (k + 7) + " " + list);
+				g_cfg.speedrun.push_back(std::string("spawns ") + (k + 7) + " " + list);
 		}
 	}
 	g_cfg.zeroHeap = GetPrivateProfileIntA("fdnytas", "ZeroHeap", 1, path.c_str()) != 0;
@@ -214,7 +245,7 @@ void LoadConfig()
 	g_cfg.vkFF5 = IniKey("FastForward5x", g_cfg.vkFF5, path);
 	g_cfg.vkFF10 = IniKey("FastForward10x", g_cfg.vkFF10, path);
 	Log("Config: script=%s record=%s frametime=%s overlay=%d statelog=%d",
-		g_cfg.script.c_str(), g_cfg.recordFile.c_str(), g_cfg.recordFrametime.c_str(), g_cfg.overlay, g_cfg.stateLog);
+		g_cfg.script.c_str(), g_cfg.recordFolder.c_str(), g_cfg.recordFrametime.c_str(), g_cfg.overlay, g_cfg.stateLog);
 }
 
 // ---------------------------------------------------------------------------
@@ -262,4 +293,93 @@ void WriteCall(uintptr_t at, void* target)
 	*reinterpret_cast<int32_t*>(p + 1) = static_cast<int32_t>(reinterpret_cast<uintptr_t>(target) - (at + 5));
 	VirtualProtect(p, 5, old, &old);
 	FlushInstructionCache(GetCurrentProcess(), p, 5);
+}
+
+// ---------------------------------------------------------------------------
+// SHA-1
+// ---------------------------------------------------------------------------
+class Sha1 {
+public:
+	Sha1()
+	{
+		CryptAcquireContextA(&prov, nullptr, nullptr, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT);
+		CryptCreateHash(prov, CALG_SHA1, 0, 0, &hash);
+	}
+	~Sha1()
+	{
+		CryptDestroyHash(hash);
+		CryptReleaseContext(prov, 0);
+	}
+	void Add(const void* data, size_t n) { CryptHashData(hash, static_cast<const BYTE*>(data), (DWORD)n, 0); }
+	bool AddFile(const std::string& path)
+	{
+		FILE* f = fopen(path.c_str(), "rb");
+		if (!f)
+			return false;
+		uint8_t buf[65536];
+		size_t n;
+		while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+			Add(buf, n);
+		fclose(f);
+		return true;
+	}
+	std::string Text()
+	{
+		BYTE digest[20];
+		DWORD len = sizeof(digest);
+		if (!CryptGetHashParam(hash, HP_HASHVAL, digest, &len, 0))
+			return "?";
+		std::string out;
+		char hex[3];
+		for (DWORD i = 0; i < len; ++i) {
+			sprintf(hex, "%02x", digest[i]);
+			out += hex;
+		}
+		return out;
+	}
+
+private:
+	HCRYPTPROV prov = 0;
+	HCRYPTHASH hash = 0;
+};
+
+std::string FileSha1(const std::string& path)
+{
+	Sha1 sha;
+	return sha.AddFile(path) ? sha.Text() : "?";
+}
+
+// The files of a folder in lower case and in order, with their sizes.
+static std::vector<std::pair<std::string, DWORD>> ListFiles(const std::string& folder, const char* pattern)
+{
+	std::vector<std::pair<std::string, DWORD>> files;
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA((folder + pattern).c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return files;
+	do {
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+			continue;
+		std::string name = fd.cFileName;
+		std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char)tolower(c); });
+		files.push_back({name, fd.nFileSizeLow});
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	std::sort(files.begin(), files.end());
+	return files;
+}
+
+std::string DataSha1()
+{
+	Sha1 sha;
+	std::string resdefs = GameDirA() + "Data\\ResDefs\\";
+	for (auto& f : ListFiles(resdefs, "*")) {
+		sha.Add(f.first.data(), f.first.size());
+		sha.AddFile(resdefs + f.first);
+	}
+	for (auto& f : ListFiles(GameDirA() + "Data\\Maps\\", "*.bsp")) {
+		auto line = f.first + " " + std::to_string(f.second) + "\n";
+		sha.Add(line.data(), line.size());
+	}
+	return sha.Text();
 }

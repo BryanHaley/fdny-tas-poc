@@ -76,6 +76,10 @@ Everything listed here is MIT licensed (BXT, SPTLib and hltas, © Ivan Molodetsk
 ## Phase 7: TAS quality of life (later)
 - [ ] Optionally port BXT's TAS editor ideas (`input_editor.cpp`, `bxt_tas_split`).
 - [ ] Savestates, or a fast replay-to-frame (fast-forward to frame N, then pause).
+- [x] The speedrunners' rules as defaults: fixed victims, no hose missions; recordings carry the list of missions (0.6.0).
+- [x] The fire engine's hose, and turns of more than half a circle in a frame, are recorded exactly (0.6.0).
+- [x] A state log that is the same in every build of the game (0.6.0).
+- [x] Each recording in a folder of its own with all it needs, written while it is made, and a sign on the screen (0.6.0).
 - [ ] FDNY-specific autofuncs (field 1).
 - [ ] Rerecord counter, and a timer that ignores load times for submissions.
 - [x] README with usage and hotkeys.

@@ -8,7 +8,7 @@ What it does:
 - **Recording** of a human run (keyboard and mouse) into a script that plays back the same.
 - **Frame control:** pause, frame advance, resume, fast-forward.
 - **A state log** for every frame (player, clock, RNG, mission and level state, hashed), for checking that runs match.
-- **Speedrun categories:** RescueBot off and fixed victim spawns (`rescuebot`, `spawns`).
+- **The speedrunners' rules**, on by default: victims always in the same places and no hose missions. See [Speedrun rules](#speedrun-rules).
 
 ## Requirements
 
@@ -38,7 +38,7 @@ Default keys; change them in `fdnytas.ini` under `[hotkeys]`. They only act whil
 | F1 / F2 / F3 | Fast-forward at 2x / 5x / 10x (press the same key again for normal speed) |
 | F8 (hold) | Fast-forward as fast as possible |
 | F9 | Restart the game and play `Script` (default `tas\run.fdnytas`) |
-| F11 | Restart the game and record to `RecordFile` (default `tas\recording.fdnytas`); press again to stop and save |
+| F11 | Restart the game and record, in a new folder in `tas\recordings\`; press again to stop |
 
 ## Playing a script
 
@@ -69,13 +69,43 @@ See [FDNYTAS.md](FDNYTAS.md) for every field, the field-8 commands and the start
 
 ## Recording
 
-Press F11. The game restarts and records from boot at `RecordFrametime`, starting from `RecordLoad` (`menu`, or `load <name>` for a saved set of careers in `tas\profiles\<name>\`), with the category settings in `[speedrun]`. Play normally; press F11 again to save. The recording plays back the same as it was played: recordings run on the same deterministic setup as playback.
+Press F11. The game restarts and records from boot at `RecordFrametime`, starting from `RecordLoad` (`menu`, or `load <name>` for a saved set of careers in `tas\profiles\<name>\`), with the rules in `[speedrun]`. Play normally; press F11 again to stop. A red dot and the number of frames so far are in the upper right corner while it records.
+
+Each recording gets a name of its own, the time and a random number, and a folder with all that another copy of the game needs to play it:
+
+```
+tas\recordings\20261003_134526_DEADBEEF\
+    20261003_134526_DEADBEEF.fdnytas   the script
+    20261003_134526_DEADBEEF.log       the state of the game after each frame
+    Saves\                             the careers it starts with, if RecordLoad has some
+    FDNYFirefighter.cfg, fdnytas.ini   the settings it was made with
+```
+
+To play it elsewhere, copy the folder and set `Script` to the `.fdnytas` file in it. F9 plays the last recording while the file in `Script` doesn't exist. The script is written while you play, so when the game is closed or crashes, all until then is there.
+
+The recording plays back the same as it was played: recordings run on the same deterministic setup as playback.
+
+A recording carries the rules it was made with and the list of missions, so it plays the same whatever the ini of whoever plays it says. When the game's files differ from those it was made with, `fdnytas.log` says so.
 
 Recordings are normal hltas files, so they can be edited by hand, and then played back with F9.
 
+## Speedrun rules
+
+These are in `fdnytas.ini` under `[speedrun]`. They hold when you just play, and for new recordings.
+
+| Setting | Default | What |
+|---|---|---|
+| `FixedVictims` | 1 | Each mission has its victims in the places that the community agreed on, instead of random ones. `Spawns_<map>=<s,s,...>` changes the places of one map. |
+| `SkipHoseMissions` | 1 | Leaves out the four missions with the fire engine. The game's files aren't changed, and saved careers go on at the same mission with or without them. |
+| `RescueBot` | 1 | 0 turns the RescueBot off. |
+
+The victims' places are those of the community's [fdny-tas](https://github.com/RichardFranksComputer/fdny-tas) and FDNYDeterministic.
+
+Recordings made before 0.6.0 don't say which missions the game had. If one was made on a game with other missions, add them to the first framebulk's commands, for example `missions training,mbase,bar_r,gas_r,bank,boat_a,subway_a,oil_rig_a`.
+
 ## The state log
 
-With `StateLog=1`, each session writes `tas\<demo>.log` (or `.record.log` while recording): one line per frame with the frame, the clock, the player's position and view, the RNG state, game state, velocity, mission time, victims rescued, the entity count, a hash over the level's entities, and a hash of the whole line. Two runs of the same script should give identical files; the first different line shows where they split.
+With `StateLog=1`, each session writes a log: `tas\<demo>.log`, or beside the script while recording. It has one line per frame with the frame, the clock, the player's position and view, the RNG state, game state, velocity, mission time, victims rescued, the entity count, a hash over the level's entities, and a hash of the whole line. Since 0.6.0 the entities' hash is the same in every build of the game, the source port included; it can't be compared with the logs of older versions. Two runs of the same script should give identical files; the first different line shows where they split.
 
 ## Repository layout
 

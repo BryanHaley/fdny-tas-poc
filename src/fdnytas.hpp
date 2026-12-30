@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#define FDNYTAS_VERSION "0.5.0"
+#define FDNYTAS_VERSION "0.6.0"
 
 // ---------------------------------------------------------------------------
 // Game addresses (FDNYFirefighter.exe v2.03, fixed image base 0x400000).
@@ -42,6 +42,8 @@ namespace addr {
 	constexpr uintptr_t ScriptEngine = 0x502fb0;  // static ScriptEngine (FDNYCore console.cpp)
 	constexpr uintptr_t ScriptEngine_ExecLine = 0x470f10; // thiscall(engine, String by value), RET 4
 	constexpr uintptr_t String_FromCStr = 0x402790;       // thiscall(String* slot, const char*), RET 4
+	constexpr uintptr_t PlayerInfo_ReadBlock = 0x425d50;  // thiscall(TPlayerInfo*, reader&)
+	constexpr uintptr_t PlayerInfo_WriteBlock = 0x424dc0; // thiscall(TPlayerInfo*, writer&)
 	constexpr uintptr_t CRT_malloc = 0x4b7dd1;            // called by operator new 0x4a5a84
 	constexpr uintptr_t Player_Vel = 0xfc, Player_TimeLeft = 0x343c, Player_Rescued = 0x352c;
 	constexpr uintptr_t pGame        = 0x503a78; // TGame*; +0x30 = current player
@@ -66,19 +68,23 @@ void Log(const char* fmt, ...);
 std::wstring GameDir();                 // folder of the exe, with trailing backslash
 std::string  GameDirA();
 std::string  ResolvePath(const std::string& p); // relative -> game dir
+std::string  NewRecording();                    // the file for a recording that starts now, in a folder of its own
+std::string  ScriptToPlay();                    // the ini's, or the last recording if that isn't there
 bool PatchIAT(HMODULE module, const char* dll, const char* func, void* hook, void** orig);
 void WriteCall(uintptr_t at, void* target);
 
 struct Config {
 	std::string script = "tas\\run.fdnytas";
-	std::string recordFile = "tas\\recording.fdnytas";
+	std::string recordFolder = "tas\\recordings"; // each recording gets a folder in it
+	std::string lastRecording;                       // played while there is no script
 	std::string recordFrametime = "0.017";
 	unsigned recordSeed = 0;      // 0 = derive from the clock
 	bool overlay = true;
 	bool stateLog = true;
 	bool titleStatus = true;
 	std::string recordLoad = "menu"; // load_command for recordings: menu, or load <profile set>
-	std::vector<std::string> recordStart; // [speedrun] commands written into a recording's first framebulk
+	std::vector<std::string> speedrun; // [speedrun] as script commands: for normal play, and a recording's first framebulk
+	bool skipHose = true;    // leave out the missions with the fire truck
 	bool zeroHeap = true;   // sessions zero new heap blocks (uninitialised game fields)
 	bool skipIntro = true;
 	bool windowed = false;        // turn the game's full-desktop popup into a normal window (with dgVoodoo windowed)
@@ -112,7 +118,7 @@ struct FrameInput {
 	std::unordered_set<std::string> held;     // GameControls_IsDown names
 	std::unordered_set<std::string> pressed;  // GameControls_WasPressed names (explicit)
 	std::unordered_set<std::string> released; // GameControls_WasReleased names (explicit; "!name" = not released)
-	std::unordered_map<std::string, float> axes; // GameControls_GetAxis names other than STEER_*
+	std::unordered_map<std::string, float> axes; // GameControls_GetAxis answers; STEER_* only without an angle or a player to turn
 	bool mousePresent = false;                // menu cursor target (UI coordinates)
 	int mouseX = 0, mouseY = 0;
 	bool yawPresent = false, pitchPresent = false;
@@ -130,11 +136,13 @@ namespace game {
 	void ExecGameLine(const std::string& line); // queue a line for the game's script engine (console verbs); one runs per frame           // previous-frame menu cursor (false if no UI)                          // nullptr in menus
 	HWND Window();
 	uint32_t FrameCount();
+	uint32_t TickCount();                    // like FrameCount, but also counts outside of sessions
 	Mode CurrentMode();
 	void SeedRNG(unsigned gameSeed, int64_t engineSeed);
 	void ResetGameClock();
 	void Relaunch(Mode mode, const std::string& file);
 	void SetStatus(const std::string& s);   // extra overlay line
+	float Wrap180(float angle);             // the short way round
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +163,7 @@ namespace tas {
 	unsigned GameSeed();
 	int64_t EngineSeed();
 	std::string Frametime0();
+	std::string ReadStartCommand(const std::string& path, const std::string& name); // from the first framebulk's commands, before Load
 }
 
 namespace recorder {
@@ -191,6 +200,16 @@ namespace reloc {
 namespace speedrun {
 	bool SetRescueBot(bool enabled);
 	std::string SetSpawns(const std::string& map, const std::string& list); // error message or ""
+	void Run(const std::vector<std::string>& commands);
+	extern const std::vector<std::pair<std::string, std::string>> fixedVictims; // map, spots
+}
+
+namespace missions {
+	// Decides which missions the game gets: those of a list ("a,b,c"), or all, perhaps
+	// without those with the fire truck. Call before the game reads anything.
+	void Prepare(const std::string& list, bool skipHose);
+	std::string List();                         // the ones in use
+	std::string Check(const std::string& list); // error message or ""
 }
 
 namespace siminput {
@@ -202,8 +221,10 @@ namespace siminput {
 }
 
 namespace profiles {
-	// Redirect Saves\ to a fresh per-session folder (filled from tas\profiles\<name>\
-	// for `load_command load <name>`). Call before the game reads its profiles.
+	// Redirect Saves\ to a fresh per-session folder (filled for `load_command load <name>`
+	// from <name>\ beside the script or tas\profiles\<name>\). Call before the game reads
+	// its profiles and settings. For a recording it also puts copies of them into its folder.
+	constexpr const char* kRecordedProfiles = "Saves"; // of a recording, beside its script
 	bool Prepare(Mode mode, const std::string& file, std::string& loadName);
 }
 
@@ -216,3 +237,8 @@ namespace statelog {
 // Key name <-> virtual-key mapping (used by ini hotkeys and the `key` commands).
 int VKFromName(const std::string& name);
 std::string NameFromVK(int vk);
+
+// SHA-1 of a file, and of the game data that decides how a run goes: everything in
+// Data\ResDefs, and the names and sizes of the levels.
+std::string FileSha1(const std::string& path);
+std::string DataSha1();

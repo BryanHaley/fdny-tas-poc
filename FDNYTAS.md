@@ -36,7 +36,7 @@ The hltas parser silently drops other properties. Put extra information in `//` 
 |---|---|
 | `menu` | Boot with fresh profiles. The script's first frame is the warning screen; the script drives the menus itself with `mouse`/`click`. |
 | `newgame <easy\|normal\|hard> [profile]` | Boot with fresh profiles, then the tool clicks through the warning screen, main menu ("game"), the career screen (sets the difficulty of firefighter `profile`, 1–6, default 1, and picks it) and the briefing ("GO!"). It then waits until the player exists, and the script's first framebulk runs on the first frame in the level. This menu sequence takes a fixed number of frames, so it is deterministic too. |
-| `load <name>` | Boot with the profiles copied from `tas\profiles\<name>\*.rb` (copy them from `Saves\` to keep a career state). Then as `menu`. |
+| `load <name>` | Boot with the profiles copied from `<name>\` beside the script, or else `tas\profiles\<name>\*.rb` (copy them from `Saves\` to keep a career state). Then as `menu`. |
 | `map <name> [easy\|normal\|hard]` | As `newgame` into Training, then the game's `loadmap <name>`; the first framebulk runs on the first frame in `<name>`. A practice start: the game's `loadmap` keeps Training's level info, so the mission timer is not the level's (Bank showed ~45,000 s). `loadmap` from the menus crashes the game, so there is no shorter route. Map names are the `.bsp` names: `training`, `mbase`, `bar_r`, `gas_r`, `bank`, `boat_a`, `boat_b`, `subway_a`, `subway_b`, `oil_rig_a` … `oil_rig_d`. |
 
 **Determinism.** Every session (playback and recording) runs on a virtual clock from the first engine frame, with seeded RNGs, and with every new heap block zeroed: the game reads some fields it never initialises (which fires spread depends on one), so leftover memory would otherwise change the run. Playback in fast-forward (F1/F2/F3 at 2x/5x/10x, F8 held for as fast as possible, or `FDNYTAS_FASTFORWARD=<N>|max`) gives the same result as real time. The game always runs at 1024×768 in a window (`Windowed=1`), whatever `FDNYFireFighter.cfg` says, so every run renders the same way on every machine (rendering draws from the game's randomness). The desktop's display mode is never changed.
@@ -48,6 +48,7 @@ The hltas parser silently drops other properties. Put extra information in `//` 
 | Variable | Effect |
 |---|---|
 | `FDNYTAS_NOPRESENT=1` | Works without a visible desktop, keyboard, mouse or sound card. Fast-forward shows no frames, and the game's message boxes go to `fdnytas.log`. |
+| `FDNYTAS_ENTDUMP=100-120,300-300` | Writes every entity of those frames to `tas\entdump.txt`, to find what differs between two runs. |
 | `FDNYTAS_SHOTS=100,200,...` | Saves the picture of those frames as `tas\shot_<frame>.bmp`. The status text is left out of the picture. |
 
 FDNY's saves are career profiles (`Saves\player%i.rb`), not mid-level saves, and the game rewrites them while playing. During a session the tool redirects `Saves\` to `tas\_session_saves\`, which is emptied (or filled from `tas\profiles\<name>\`) at boot. The real profiles are never touched by a TAS run.
@@ -120,6 +121,7 @@ The tool turns the view through the game's `STEER_YAW`/`STEER_PITCH` axes, by th
 | `pause` | event | Pauses playback on this frame (frame-advance mode), like the `bxt_tas_` pause markers. |
 | `rescuebot 0\|1` | event | Speedrun category: 0 turns the RescueBot off (it never claims victims, no radio chatter), 1 restores it. In the first framebulk it applies at session start, before the first level. |
 | `spawns <map> <s,s,...>` | event | Speedrun category: pins each victim's spawn spot on `<map>`, in spawn order (0 = the editor origin, 1..N = alternate spots, `x` = leave it to the RNG); `spawns <map> off` clears it. Same timing as `rescuebot`. Ported from FDNYDeterministic. |
+| `missions <map>,<map>,...` | event | The missions of the game, in order, by their first map. Only in the first framebulk: it's read before the game loads its list. The recorder always writes it, so a recording plays the same on a game with other missions (`Data\ResDefs\thegame.lev` isn't changed). Without it the game's own list is used. |
 | any game console verb | event | `loadmap`, `difficulty`, `set`, `tell`, `print`, `runrescuebot`, … (the game's ScriptEngine verbs) run in the game's script engine, as hltas field-8 console commands do. One game line runs per frame, in order. |
 
 Window messages from `key`, `kdown`, `kup` and `char` are delivered to the game's window procedure at the start of the frame. Mouse input goes through the controls, because that is how the game's menus read it.
@@ -143,11 +145,13 @@ F11 restarts the game and records from boot, on the same zeroed heap as playback
 
 - the controls held (as letters where one exists, otherwise `hold`);
 - control presses (`press`, or `tool` for tool selection) and presses the game did not see (`nopress`), and likewise releases (`release`, `norelease`) where they differ from the held state;
-- the view: yaw and pitch after the frame, as absolute angles, whenever they changed;
+- the view: yaw and pitch after the frame, as absolute angles, whenever they changed. A turn that playback couldn't repeat exactly from the angle (half a turn or more in one frame), and any turn while there is no walking player (aiming the fire engine's hose), is written as `axis STEER_YAW <value>` / `axis STEER_PITCH <value>` instead;
 - other axes the game read (`axis`), including the menu cursor;
 - keyboard and mouse window messages (`key`/`kdown`/`kup`/`char`, `mouse`, `mdown`/`mup`, `wheel`).
 
-Frames with identical fields and no commands are merged into one framebulk. F11 again stops and saves with `HLTAS::Input::Save` to `RecordFile` (default `tas\recording.fdnytas`). The header holds `version`, `seed`, `load_command`, `demo`, and comment lines with the date, both SHA-1s and the rerecord count. The first framebulk carries the ini's `[speedrun]` settings (`RescueBot=0`, `Spawns_<map>=…`) as `rescuebot`/`spawns` commands.
+Frames with identical fields and no commands are merged into one framebulk. Each framebulk is written to the file when it is over, so a crash loses at most the last one. F11 again stops.
+
+The file is `<RecordFolder>\<name>\<name>.fdnytas` (`RecordFolder` is `tas\recordings`), and the name is the date, the time and eight random hexadecimal digits: `20261003_134526_DEADBEEF`. Beside it are the state log (`<name>.log`), copies of `FDNYFirefighter.cfg` and `fdnytas.ini`, and, with `RecordLoad=load <set>`, the profiles in `Saves\`. The script then has `load_command load Saves`. The header holds `version`, `seed`, `load_command`, `demo`, and comment lines with the date, both SHA-1s and the rerecord count. The header also has a hash of the game's level lists and maps. The first framebulk carries the missions of the game (`missions`) and the ini's `[speedrun]` settings (`FixedVictims`, `RescueBot=0`, `Spawns_<map>=…`) as `spawns`/`rescuebot` commands.
 
 ## Example
 
@@ -177,6 +181,6 @@ frames
 8. **`seed`** seeds FDNY's Mersenne Twister and Genesis.dll's `rand()`, not HL's shared and non-shared RNG. A `seed` frame takes effect immediately.
 9. **Yaw/pitch** are FDNY's angles (yaw 90 = +X, pitch positive up), applied through the game's steer axes.
 10. **Frametime** is clamped by the game to about 0.017–0.1 s.
-11. **Category settings** (`rescuebot`, `spawns`) are field-8 commands; in the first framebulk they take effect at session start.
+11. **Category settings** (`missions`, `rescuebot`, `spawns`) are field-8 commands; in the first framebulk they take effect at session start.
 12. Sessions **zero new heap memory**, which the unmodified game does not do; it fixes values the game leaves uninitialised (see RE_NOTES.md).
 13. The file extension is `.fdnytas`. The syntax is otherwise unchanged hltas.

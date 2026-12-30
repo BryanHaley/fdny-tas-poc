@@ -128,10 +128,11 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
 
 ## Entities and level flow
 
-- **Entity list:** `[GameSession]+0x64`; nodes `{entity, next}`. Entity `+0x18` kind: 0 props/pickups (vtable `0x4e1390`; `0x4e4458` is a script/text holder), 1 player (`0x4e1c48`), 2 victim (`0x4e25b8`), 3 (`0x4e1620`), 4 trigger (`0x4e0df8`), 5 (`0x4e1558`), 6 fire (`0x4e1780`), 8 (`0x4e1090`). `+0x4c` is the position only for kinds 0–2; kinds 4, 6 and 8 keep `{id, index, pointer}` there (a trigger sets the pointer for ~20 frames when it fires). Heap addresses differ between runs, so the state log never hashes pointers. Victim `+0x120` state (4 idle, 5 carried, 6 bot-claimed/delivered, 7 roaming), `+0x200`/`+0x204` spawn spot array/count. Fire `+0x70` mode, `+0x7c` centre, `+0x128` intensity. The state log hashes all of this.
+- **Entity list:** `[GameSession]+0x64`; nodes `{entity, next}`. Entity `+0x18` kind: 0 props/pickups (vtable `0x4e1390`; `0x4e4458` is a script/text holder), 1 player (`0x4e1c48`), 2 victim (`0x4e25b8`), 3 (`0x4e1620`), 4 trigger (`0x4e0df8`), 5 (`0x4e1558`), 6 fire (`0x4e1780`), 8 (`0x4e1090`). `+0x4c` is the position only for kinds 0–2; kinds 4, 6 and 8 keep `{id, index, pointer}` there (a trigger sets the pointer for ~20 frames when it fires). Heap addresses differ between runs and method tables between builds, so the state log hashes neither: it takes an entity's class name (`owner+0xc`, `+8`) and the fields that `kFields` in `statelog.cpp` lists. Victim `+0x120` state (4 idle, 5 carried, 6 bot-claimed/delivered, 7 roaming), `+0x200`/`+0x204` spawn spot array/count. Fire `+0x70` mode, `+0x7c` centre, `+0x128` intensity. The state log hashes all of this.
 - **Fire spread** (`TrySpawnSpreadFire`): needs the fire's visual extents over a constant and `g_gameTimeMs >= fire+0x124`, then rolls against its strength. Fire strength is the Chebyshev distance from the player.
 - **Level changes** all go through `GameSession::RequestLevelChange 0x42a260` (thiscall: map String, hose map String). The frame loop loads the BSP later (`LoadLevel`).
 - **`loadmap <map>`** (a script verb) works in a level; from the menus it crashes (no active profile, null `TLevelInfo`). After `loadmap` the mission timer is not the level's (Bank showed ~45,000 s): the timer comes from the menu's `TLevelInfo`.
+- **The missions** are in `Data\ResDefs\thegame.lev`, in order. A mission can have several parts (`boat_a`, then `boat_b`). A career's profile stores the number of the last finished mission in the list (`LevelIndex`, read at `0x425d50` and written at `0x424dc0`), so another list would move every career; `missions.cpp` converts the number between the game's own list and the one in use.
 - **Mission rules** live in `PlayerRescueEnt`: timer `+0x343c` = level time × difficulty factor, O₂ `+0x3450`, burn `+0x3538`, rescued `+0x352c`, total `+0x3528`, RescueBot enabled `+0x3424`.
 - **Victim spawns:** `VictimRescueEnt::SpawnAtSpot 0x45d5b0` picks a spot with the RNG; at `0x45d717` (`mov ecx,ebp; call SnapToFloor 0x49da00`) the position is set and not yet snapped. FDNYDeterministic hooks there to pin spots.
 - **RescueBot:** `TryStartRescue 0x455230` is the only way a bot claims a victim; `RescueBot::Construct` sets `enabled` with `mov byte [esi+0x18],1` at `0x4514f0` (imm8 at `0x4514f3`).
@@ -203,6 +204,7 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
   - **yaw** = `float @ player+0x3434` (sub-object `+0x32f4`), with `+= GetAxis("STEER_YAW")` ✅
   - **pitch** = `float @ player+0x3430` (sub-object `+0x32f0`), with `+= GetAxis("STEER_PITCH")` ✅
   - Both are wrapped into `[-360, 360]` (constants at `0x4e1c20`/`0x4e1c24`), in **degrees**. ✅ At runtime: yaw 90 faces +X and −90 faces −X; pitch positive looks up (a recording reached −70, so it is not clamped to ±45). Yaw grows to the left.
+  - A turn of more than 360° leaves the angle outside the range by a whole turn, so an angle alone doesn't say how it was reached: the recorder checks that playback's turn gives the same bits.
   - `+0x18c` (sub-object `+0x4c`) is the player state (3 means a ladder/special state is set by `0x4e0af0` control; 6 is another).
 - ✅ **Position:** `vec3 @ player+0x4c`, y up (a jump raises `+0x50`). Also (FDNYCore): velocity `+0xfc` (units/s), mins/maxs `+0x78`/`+0x84`, on-ground `+0x12c`, state `+0x18c`, safe/checkpoint `+0x3400`, mission time left `+0x343c`, O₂ `+0x3450`, burn `+0x3538`, tool slot `+0x357c`, hint UI `+0x5f4`.
 - The player pointer at `game+0x30` is **not NULL in the menus** (it holds small values like `0x2F`), so check the vtable (`0x4e1c48`) before using it.
@@ -218,7 +220,7 @@ The exe has no CRT `rand` of its own; there's no `0x343FD` in it.
   - That logs `TEverGame: Loading level "<name>"` and loads `Data\Maps\<name>.bsp`.
   - `FUN_0042f500` also calls it.
 - A deterministic run starts at the first engine frame after boot (`load_command menu`), and the script drives the menus itself, or `newgame`/`map` drive them (FDNYTAS.md).
-- Sessions redirect `Saves\` to `tas\_session_saves\` (fresh, or copied from `tas\profiles\<name>\`), because the game rewrites the profiles while playing.
+- Sessions redirect `Saves\` to `tas\_session_saves\` (fresh, or copied from a folder beside the script or in `tas\profiles\`), because the game rewrites the profiles while playing.
 
 ## Runtime notes
 

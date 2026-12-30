@@ -9,6 +9,7 @@
 // Both are script commands (so a run states its category), applied before the
 // level that uses them is constructed.
 #include "fdnytas.hpp"
+#include <MinHook.h>
 #include <map>
 #include <sstream>
 #include <algorithm>
@@ -19,8 +20,38 @@ static const uintptr_t TryStartRescue = 0x455230;   // push -1 (6A FF) -> ret
 static const uintptr_t RescueBotCtorEnable = 0x4514f3; // mov byte [esi+0x18],1: the imm8
 static const uintptr_t SpawnHook = 0x45d717;        // inside VictimRescueEnt::SpawnAtSpot, before SnapToFloor
 static const uintptr_t SnapToFloor = 0x49da00;
+// The functions that the middle two are in
+static const uintptr_t RescueBotCtor = 0x451480;
+static const uintptr_t SpawnAtSpot = 0x45d5b0;
 // mov ecx,ebp; call SnapToFloor (rel32 checked separately: it differs in the moved exe's copy)
 static const uint8_t kSpawnOrig[3] = {0x8b, 0xcd, 0xe8};
+
+// An exe rebuilt from source has the same functions, but not the original's instructions inside
+// them. There they are hooked as a whole.
+static bool HookWhole(uintptr_t old, void* detour, void** original, const char* name)
+{
+	uintptr_t at = reloc::Reloc(old);
+	bool ok = at && MH_CreateHook((void*)at, detour, original) == MH_OK && MH_EnableHook((void*)at) == MH_OK;
+	Log("%s: %s at %08X", name, ok ? "hooked" : "can't be hooked", (unsigned)at);
+	return ok;
+}
+
+static bool s_botEnabled = true;
+static void (__fastcall* o_TryStartRescue)(void*, int);
+static void* (__fastcall* o_RescueBotCtor)(uint8_t*, int);
+
+static void __fastcall h_TryStartRescue(void* bot, int)
+{
+	if (s_botEnabled)
+		o_TryStartRescue(bot, 0);
+}
+
+static void* __fastcall h_RescueBotCtor(uint8_t* bot, int)
+{
+	void* r = o_RescueBotCtor(bot, 0);
+	bot[0x18] = s_botEnabled;
+	return r;
+}
 
 // The site in the original copy, then in the moved exe's new copy (reloc.cpp), if any.
 static int Sites(uintptr_t old, const char* what, uintptr_t out[2])
@@ -29,6 +60,23 @@ static int Sites(uintptr_t old, const char* what, uintptr_t out[2])
 	out[1] = reloc::Moved(old, what);
 	return out[1] ? 2 : 1;
 }
+
+// Where the runners' FDNYDeterministic.ini puts the victims of Rescue% runs.
+const std::vector<std::pair<std::string, std::string>> fixedVictims = {
+	{"training", "2,1"},
+	{"mbase", "0,0,0,0,0"},
+	{"bar_r", "0,0,0,0,0,1"},
+	{"gas_r", "0,0,0,0,0,0,0"},
+	{"bank", "1,0,1,0,0,0"},
+	{"boat_a", "0,0,1,0,0,1,1,0,0"},
+	{"boat_b", "0,0,0,0,0"},
+	{"subway_a", "1,0,0,0,0,0"},
+	{"subway_b", "0,0,0,0,1,0,0,0,0,0"},
+	{"oil_rig_a", "1,0,1"},
+	{"oil_rig_b", "0,1,0"},
+	{"oil_rig_c", "1,0,0,2,0,0"},
+	{"oil_rig_d", "2,2,0"},
+};
 
 static std::map<std::string, std::vector<int>> s_spawns;
 static bool s_hooked;
@@ -67,6 +115,14 @@ static bool SetRescueBotAt(uintptr_t startAt, uintptr_t immAt, bool enabled)
 
 bool SetRescueBot(bool enabled)
 {
+	if (reloc::HasExe() && !reloc::Reloc(RescueBotCtorEnable)) {
+		static const bool hooked = HookWhole(TryStartRescue, (void*)h_TryStartRescue, (void**)&o_TryStartRescue, "rescuebot TryStartRescue")
+			& HookWhole(RescueBotCtor, (void*)h_RescueBotCtor, (void**)&o_RescueBotCtor, "rescuebot constructor");
+		s_botEnabled = enabled;
+		if (hooked)
+			Log("rescuebot: %s", enabled ? "on (as shipped)" : "off");
+		return hooked;
+	}
 	// Each copy that is there (reloc.cpp): the original, and a rebuilt exe's new one.
 	bool any = SetRescueBotAt(reloc::Kept(TryStartRescue), reloc::Kept(RescueBotCtorEnable), enabled);
 	auto start = reloc::Moved(TryStartRescue, "rescuebot TryStartRescue");
@@ -84,13 +140,10 @@ static std::string CurrentMap()
 	auto session = *reinterpret_cast<uint8_t**>(reloc::At(addr::pSession));
 	if (!session)
 		return "";
-	// GameSession+0x660: the map name RequestLevelChange (0x42a260) was given,
-	// which is also right after loadmap; +0x688 is the menu's TLevelInfo.
-	auto str = *reinterpret_cast<char**>(session + 0x660); // String -> chars at +0xc
-	if (!str || str == reinterpret_cast<char*>(reloc::At(0x501908)) || !str[0xc]) {
-		auto tli = *reinterpret_cast<uint8_t**>(session + 0x688);
-		str = tli ? *reinterpret_cast<char**>(tli) : nullptr;
-	}
+	// GameSession+0x688: the TLevelInfo of the level that is loaded, from the menus or a
+	// level change (then it is the one at +0x660, which keeps the name of the last change).
+	auto tli = *reinterpret_cast<uint8_t**>(session + 0x688);
+	auto str = tli ? *reinterpret_cast<char**>(tli) : nullptr; // String -> chars at +0xc
 	if (!str)
 		return "";
 	std::string m = str + 0xc;
@@ -101,10 +154,11 @@ static std::string CurrentMap()
 	return m;
 }
 
-extern "C" void __cdecl OnVictimSpawn(uint8_t* victim)
+// Whether it moved the victim
+extern "C" bool __cdecl OnVictimSpawn(uint8_t* victim)
 {
 	// Victims spawn in one burst while a level loads: a new burst restarts the order.
-	unsigned frame = game::FrameCount();
+	unsigned frame = game::TickCount();
 	std::string map = CurrentMap();
 	if (frame - s_lastFrame > 2 || map != s_map) {
 		s_ordinal = 0;
@@ -115,18 +169,29 @@ extern "C" void __cdecl OnVictimSpawn(uint8_t* victim)
 	int ord = s_ordinal++;
 	auto it = s_spawns.find(s_map);
 	if (it == s_spawns.end() || ord >= (int)it->second.size())
-		return;
+		return false;
 	int want = it->second[ord];
 	if (want < 0)
-		return;
+		return false;
 	int count = *reinterpret_cast<int*>(victim + 0x204);
 	auto spots = *reinterpret_cast<float***>(victim + 0x200);
 	if (!spots || want >= count || !spots[want]) {
 		Log("spawns: %s victim %d: spot %d out of range (%d spots), left to the RNG", s_map.c_str(), ord, want, count);
-		return;
+		return false;
 	}
 	memcpy(victim + 0x4c, spots[want], 12); // the game floor-snaps it next
 	Log("spawns: %s victim %d -> spot %d", s_map.c_str(), ord, want);
+	return true;
+}
+
+static void (__fastcall* o_SpawnAtSpot)(uint8_t*, int);
+
+static void __fastcall h_SpawnAtSpot(uint8_t* victim, int)
+{
+	o_SpawnAtSpot(victim, 0);
+	bool hasSpots = *reinterpret_cast<int*>(victim + 0x204) > 0;
+	if (hasSpots && OnVictimSpawn(victim))
+		reinterpret_cast<void(__fastcall*)(void*, int)>(reloc::At(SnapToFloor))(victim, 0);
 }
 
 static bool InstallSpawnHookAt(uintptr_t site)
@@ -168,6 +233,8 @@ static bool InstallSpawnHook()
 {
 	if (s_hooked)
 		return true;
+	if (reloc::HasExe() && !reloc::Reloc(SpawnHook))
+		return s_hooked = HookWhole(SpawnAtSpot, (void*)h_SpawnAtSpot, (void**)&o_SpawnAtSpot, "spawns");
 	uintptr_t sites[2];
 	int n = Sites(SpawnHook, "the spawns hook", sites);
 	bool any = InstallSpawnHookAt(sites[0]);
@@ -177,6 +244,21 @@ static bool InstallSpawnHook()
 		return false;
 	s_hooked = true;
 	return true;
+}
+
+void Run(const std::vector<std::string>& commands)
+{
+	for (auto& c : commands) {
+		std::istringstream ss(c);
+		std::string op, a, b, error;
+		ss >> op >> a >> b;
+		if (op == "rescuebot")
+			SetRescueBot(a != "0");
+		else if (op == "spawns")
+			error = SetSpawns(a, b);
+		if (!error.empty())
+			Log("%s", error.c_str());
+	}
 }
 
 std::string SetSpawns(const std::string& map, const std::string& list)

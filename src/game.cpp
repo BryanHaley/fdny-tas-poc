@@ -27,6 +27,9 @@ Control_t o_IsDown[2], o_WasPressed[2], o_WasReleased[2];
 Axis_t o_GetAxis[2];
 EndFrame_t o_EndFrame;
 Printf_t p_Printf;
+void(__cdecl* p_FillRect)(void* engine, const void* rect, const void* color);
+int(__cdecl* o_SetDriverAndMode)(void* engine, void* driver, void* mode);
+int s_screenWidth = 1024;
 CreateDevice_t o_CreateDevice;
 GetDeviceData_t o_GetDeviceData;
 decltype(&::GetAsyncKeyState) o_GetAsyncKeyState;
@@ -40,6 +43,7 @@ bool s_exitAtEnd;          // FDNYTAS_EXIT=1: quit when playback ends (test runs
 bool s_lateHooksDone;
 HWND s_hwnd;
 uint32_t s_frame;           // frames run in this session
+uint32_t s_tick;            // and since the game started
 bool s_paused;
 bool s_advance;             // run one frame while paused
 // Fast-forward. s_ffSpeed is the toggled level (F1/F2/F3 or FDNYTAS_FASTFORWARD=N);
@@ -70,13 +74,6 @@ const char* ControlName(void* name)
 {
 	auto buf = *reinterpret_cast<uintptr_t*>(name);
 	return buf ? reinterpret_cast<const char*>(buf + 0xc) : "";
-}
-
-float Wrap180(float a)
-{
-	while (a > 180.f) a -= 360.f;
-	while (a <= -180.f) a += 360.f;
-	return a;
 }
 
 bool Playing() { return s_mode == Mode::PLAYBACK; }
@@ -199,8 +196,7 @@ void StartSession(Mode mode, const std::string& file)
 	} else {
 		seed = g_cfg.recordSeed ? g_cfg.recordSeed : (GetTickCount() ^ 0x5eed);
 		engineSeed = seed;
-		auto name = file.substr(file.find_last_of("\\/") + 1);
-		log = "tas\\" + name.substr(0, name.find_last_of('.')) + ".record.log";
+		log = file.substr(0, file.find_last_of('.')) + ".log"; // beside it
 	}
 
 	s_mode = mode;
@@ -266,13 +262,13 @@ void PollHotkeys()
 	if (play) {
 		if (s_mode == Mode::RECORDING)
 			recorder::Stop();
-		game::Relaunch(Mode::PLAYBACK, g_cfg.script);
+		game::Relaunch(Mode::PLAYBACK, ScriptToPlay());
 	}
 	if (record) {
 		if (s_mode == Mode::RECORDING)
 			EndSession("Recording saved");
 		else
-			game::Relaunch(Mode::RECORDING, g_cfg.recordFile);
+			game::Relaunch(Mode::RECORDING, NewRecording());
 	}
 	if (s_mode == Mode::NONE)
 		return;
@@ -340,6 +336,24 @@ std::string StatusLine()
 	return buf;
 }
 
+// A red dot and the number of frames so far, in the upper right corner
+void DrawRecording(void* engine)
+{
+	const int kRadius = 7, kDigits = 7, kDigitWidth = 9, kRight = 10, kTop = 6;
+	int left = s_screenWidth - kRight - kDigits * kDigitWidth, x = left - 2 * kRadius, y = kTop + kRadius;
+	struct { float r, g, b, a; } red = {230, 20, 20, 255};
+	for (int line = -kRadius; line <= kRadius && p_FillRect; ++line) {
+		int half = (int)(sqrt((kRadius + 0.5) * (kRadius + 0.5) - line * line) + 0.5);
+		int rect[4] = {x - half, x + half, y + line, y + line + 1}; // left, right, top, bottom
+		p_FillRect(engine, rect, &red);
+	}
+	// The font's digits are not all as wide, so each has its place
+	char text[16];
+	snprintf(text, sizeof(text), "%0*u", kDigits, s_frame);
+	for (int i = 0; text[i]; ++i)
+		p_Printf(engine, left + i * kDigitWidth, kTop, "%c", text[i]);
+}
+
 void UpdateTitle()
 {
 	if (!g_cfg.titleStatus || !s_hwnd)
@@ -357,8 +371,8 @@ void UpdateTitle()
 
 SHORT WINAPI h_GetAsyncKeyState(int vk)
 {
-	// The UI reads Ctrl/Alt this way. Nothing is held during playback.
-	if (s_mode == Mode::PLAYBACK)
+	// The UI reads Ctrl/Alt this way as a key is typed. A script can't say so: nothing is held.
+	if (s_mode != Mode::NONE)
 		return 0;
 	return GetAsyncKeyState(vk);
 }
@@ -457,12 +471,15 @@ void InstallLateHooks()
 	if (auto genesis = GetModuleHandleA("Genesis.dll")) {
 		auto endFrame = GetProcAddress(genesis, "geEngine_EndFrame");
 		p_Printf = reinterpret_cast<Printf_t>(GetProcAddress(genesis, "geEngine_Printf"));
+		p_FillRect = reinterpret_cast<decltype(p_FillRect)>(GetProcAddress(genesis, "geEngine_FillRect"));
 		if (endFrame && p_Printf) {
 			MH_CreateHook(endFrame, (void*)+[](void* engine) -> int {
 				s_engine = engine;
 				if (g_cfg.overlay && p_Printf && !GetEnvironmentVariableA("FDNYTAS_SHOTS", nullptr, 0)) {
 					int y = 2;
-					if (s_mode != Mode::NONE) {
+					if (s_mode == Mode::RECORDING)
+						DrawRecording(engine);
+					if (s_mode == Mode::PLAYBACK || (s_mode == Mode::RECORDING && (s_paused || s_fastForward))) {
 						p_Printf(engine, 2, y, "%s", StatusLine().c_str());
 						y += 15;
 					}
@@ -556,6 +573,7 @@ void __fastcall h_TickFrame(void* self, void* edx)
 		}
 	}
 
+	++s_tick;
 	PollHotkeys();
 	UpdateTitle();
 
@@ -652,7 +670,12 @@ LRESULT CALLBACK h_WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	if (s_mode == Mode::PLAYBACK && (key || mouse))
 		return 0;
-	if (s_mode == Mode::RECORDING && (key || mouse))
+	// A recording only lets the game see what playback can repeat. The game reads the mouse
+	// through DirectInput, so its messages do nothing, and a held key counts once.
+	bool repeat = key && msg != WM_KEYUP && (lp & (1 << 30));
+	if (mouse || repeat)
+		return 0;
+	if (key)
 		recorder::OnMessage(msg, wp, lp);
 	return o_WndProc[C](hwnd, msg, wp, lp);
 }
@@ -741,7 +764,11 @@ float __fastcall h_GetAxis(void* self, void* edx, void* name)
 				float base = ViewAngle(isYaw ? addr::Player_Yaw : addr::Player_Pitch, present);
 				bool want = isYaw ? s_in.yawPresent : s_in.pitchPresent;
 				float target = isYaw ? s_in.yaw : s_in.pitch;
-				delta = (want && present) ? Wrap180(target - base) : 0.f;
+				delta = (want && present) ? game::Wrap180(target - base) : 0.f;
+				// Without an angle, or a player to turn (the fire truck), a turn is as written.
+				auto turn = s_in.axes.find(n);
+				if (!(want && present) && turn != s_in.axes.end())
+					delta = turn->second;
 			}
 			return delta;
 		}
@@ -1071,6 +1098,14 @@ void InstallHooks()
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_mainThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
 	CloseHandle(CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr));
 	QueryPerformanceFrequency(&s_qpf);
+	// Where the right edge of the screen is, for the overlay
+	HookApi("Genesis.dll", "geEngine_SetDriverAndMode", (void*)+[](void* engine, void* driver, void* mode) -> int {
+		auto getSize = reinterpret_cast<int(__cdecl*)(void*, long*, long*)>(GetProcAddress(GetModuleHandleA("Genesis.dll"), "geDriver_ModeGetWidthHeight"));
+		long width = 0, height = 0;
+		if (getSize && getSize(mode, &width, &height) && width > 0) // -1 for a window
+			s_screenWidth = width;
+		return o_SetDriverAndMode(engine, driver, mode);
+	}, (void**)&o_SetDriverAndMode);
 	MH_Initialize();
 #define HOOK_BOTH(at, T, h, o, name) HookBoth(at, (T)h<0>, (T)h<1>, o, name)
 	HOOK_BOTH(addr::Engine_TickFrame, TickFrame_t, h_TickFrame, o_TickFrame, "Engine_TickFrame");
@@ -1121,6 +1156,8 @@ void InstallHooks()
 	char mode[16] = {}, file[MAX_PATH] = {};
 	if (GetEnvironmentVariableA("FDNYTAS_MODE", mode, sizeof(mode))) {
 		GetEnvironmentVariableA("FDNYTAS_FILE", file, sizeof(file));
+		if (!file[0] && !strcmp(mode, "record"))
+			strcpy(file, NewRecording().c_str());
 		s_pendingMode = !strcmp(mode, "play") ? Mode::PLAYBACK : !strcmp(mode, "record") ? Mode::RECORDING : Mode::NONE;
 		s_pendingFile = file;
 		Log("Pending session: %s %s", mode, file);
@@ -1156,6 +1193,13 @@ void InstallHooks()
 		SetEnvironmentVariableA("FDNYTAS_MODE", nullptr);
 		SetEnvironmentVariableA("FDNYTAS_FILE", nullptr);
 	}
+	// A script says itself which missions it was made with; without that, all there are.
+	if (s_pendingMode == Mode::PLAYBACK)
+		missions::Prepare(tas::ReadStartCommand(s_pendingFile, "missions"), false);
+	else
+		missions::Prepare("", g_cfg.skipHose);
+	if (s_pendingMode == Mode::NONE)
+		speedrun::Run(g_cfg.speedrun);
 }
 
 void OnDirectInputCreated(void* di)
@@ -1207,6 +1251,14 @@ bool UICursor(int& x, int& y)
 
 HWND Window() { return s_hwnd; }
 uint32_t FrameCount() { return s_frame; }
+uint32_t TickCount() { return s_tick; }
+
+float Wrap180(float a)
+{
+	while (a > 180.f) a -= 360.f;
+	while (a <= -180.f) a += 360.f;
+	return a;
+}
 Mode CurrentMode() { return s_mode; }
 
 void SeedRNG(unsigned gameSeed, int64_t engineSeed)

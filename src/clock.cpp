@@ -11,6 +11,7 @@ static bool s_active;
 static bool s_fastForward;
 static uint32_t s_ms;            // virtual milliseconds
 static double s_remainder;       // sub-millisecond leftover from Advance
+static DWORD s_thread;           // the game's: only its sleeping moves the clock
 static LARGE_INTEGER s_freq;
 static FILETIME s_fileTimeBase;
 
@@ -32,7 +33,7 @@ static DWORD WINAPI h_GetTickCount()
 
 static void WINAPI h_Sleep(DWORD ms)
 {
-	if (!s_active) {
+	if (!s_active || GetCurrentThreadId() != s_thread) {
 		::Sleep(ms);
 		return;
 	}
@@ -90,6 +91,7 @@ void InstallIATHooks()
 void Activate(uint32_t startMs)
 {
 	s_ms = startMs;
+	s_thread = GetCurrentThreadId();
 	s_remainder = 0;
 	// A fixed date (2002-01-01 00:00 UTC) so nothing derived from the wall clock varies.
 	SYSTEMTIME st = {2002, 1, 2, 1, 0, 0, 0, 0};
